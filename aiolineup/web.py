@@ -951,7 +951,7 @@ class Handler(BaseHTTPRequestHandler):
                     "number": r["number"],
                     "name": ch.feed_name if ch else own.get(r["channel_key"]) or r["name"],
                     "tvg_id": ch.tvg_id if ch else "",
-                    "out_id": export_ids.get(r["channel_key"], ch.out_id) if ch else "",
+                    "out_id": export_ids[r["channel_key"]] if ch else "",
                     "available": ch is not None,
                     "mapping": mappings.get(r["channel_key"]),
                     "mapping_source": sources.get(mapping_sources.get(r["channel_key"])),

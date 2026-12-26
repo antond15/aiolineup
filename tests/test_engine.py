@@ -1742,7 +1742,7 @@ class EngineTests(unittest.TestCase):
         )
         self.refresh(1)
         self.engine.set_selection(["id:nova@hd", "id:nova"], [])
-        self.assertEqual(self.engine.selection_order(), ["id:nova@hd", "id:nova"])
+        self.assertEqual(list(self.engine.selection_numbers()), ["id:nova@hd", "id:nova"])
         ids = self.engine.exported_ids()
         self.assertEqual(ids["id:nova@hd"], "Nova@HD")
         self.assertEqual(ids["id:nova"], "Nova~2")

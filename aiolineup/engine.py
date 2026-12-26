@@ -356,20 +356,17 @@ class Engine:
     ) -> dict[str, str]:
         """Channel key -> id exported in the playlist (tvg-id) and the guide (channel id), for
         every selected channel that is available. Computed at each call, never stored.
-        `keys` is one read of `selection_order()`, so a caller derives its rows and ids from
+        `keys` is one read of `selection_numbers()`, so a caller derives its rows and ids from
         the same snapshot."""
         catalog = self.catalog() if catalog is None else catalog
         if keys is None:
-            keys = self.selection_order()
+            keys = list(self.selection_numbers())
         return assign_export_ids([(k, catalog[k].out_id) for k in keys if k in catalog])
 
-    def selection_order(self) -> list[str]:
-        """Selected keys in the order exported ids are assigned (added_at, never the number)."""
-        return list(self.selection_numbers())
-
     def selection_numbers(self) -> dict[str, int]:
-        """Selected key -> channel number, in selection_order. One read, so a caller can take
-        its rows, numbers and exported ids from the same snapshot."""
+        """Selected key -> channel number, in the order exported ids are assigned (added_at,
+        never the number). One read, so a caller can take its rows, numbers and exported ids
+        from the same snapshot."""
         rows = self.db.query(
             "SELECT channel_key, number FROM selections ORDER BY added_at, channel_key"
         )
@@ -389,8 +386,7 @@ class Engine:
         ).fetchone()[0]
         return free or top + 1
 
-    def _shown_name(self, key: str, stored: str, catalog: dict[str, Channel] | None) -> str:
-        catalog = self.catalog() if catalog is None else catalog
+    def _shown_name(self, key: str, stored: str, catalog: dict[str, Channel]) -> str:
         if key in catalog:
             return catalog[key].feed_name
         edit = self.db.one("SELECT name FROM channel_edits WHERE channel_key = ?", (key,))
@@ -856,21 +852,8 @@ class Engine:
         wanted_key: str,
         **fields,
     ) -> None:
-        sched = self.schedule_tmp_path(src["id"])
-        try:
-            self._store_scan_rows(src, scan, wanted_key, sched, fields)
-        finally:
-            sched.unlink(missing_ok=True)
-
-    def _store_scan_rows(
-        self,
-        src,
-        scan: xmltv.ScanResult,
-        wanted_key: str,
-        sched: Path,
-        fields: dict,
-    ) -> None:
         source_id = src["id"]
+        sched = self.schedule_tmp_path(source_id)
 
         def schedule_rows(fh):
             for line in fh:
@@ -971,6 +954,8 @@ class Engine:
             self._mark(src, last_attempt=now, last_error=f"Could not store guide: {exc}")
             log.warning("guide source %s store failed: %s", sid, exc)
             return False
+        finally:
+            self.schedule_tmp_path(sid).unlink(missing_ok=True)
         try:
             try:
                 os.replace(tmp_raw, raw)
@@ -1151,12 +1136,7 @@ class Engine:
                 log.info("guide source %s changed during the build", sid)
                 continue
             except (xmltv.GuideError, fetch.FetchError, sqlite3.Error, OSError) as exc:
-                if isinstance(exc, sqlite3.IntegrityError) and not self.db.one(
-                    "SELECT 1 FROM sources WHERE id = ?", (sid,)
-                ):
-                    log.info("guide source %s was deleted during the build", sid)
-                else:
-                    errors[sid] = str(exc)
+                errors[sid] = str(exc)
                 continue
             finally:
                 tmp.unlink(missing_ok=True)
@@ -1166,7 +1146,7 @@ class Engine:
         # One guide source per channel: the first source (priority order) that has
         # programmes inside the output window. A source that only lists the channel,
         # or only has stale / far-future programmes, falls through to the next one.
-        usable: dict[tuple[int, str], dict] = {}
+        usable: dict[tuple[int, str], str] = {}
         ambiguous: dict[int, set[str]] = {}
         gaps: dict[str, list[str]] = {}
         if wanted and sources:
@@ -1178,7 +1158,7 @@ class Engine:
             ):
                 if row["epg_id_lc"] in wanted and _in_window(row, not_before, not_after):
                     sid, cid = row["source_id"], row["epg_id_lc"]
-                    usable[sid, cid] = dict(row)
+                    usable[sid, cid] = row["epg_id"]
                     if (
                         not_after is not None
                         and row["first_start"] < not_before
@@ -1204,7 +1184,7 @@ class Engine:
             )
             if match:
                 routes.setdefault(match, []).append(export_ids[ch.key])
-                coverage[ch.key] = {"source_id": match[0], "epg_id": usable[match]["epg_id"]}
+                coverage[ch.key] = {"source_id": match[0], "epg_id": usable[match]}
 
         self.current_job = "Writing guide"
         stats = xmltv.assemble(
