@@ -203,6 +203,8 @@ class Handler(BaseHTTPRequestHandler):
         log.info("%s %s", self.address_string(), self._redact(fmt % args))
 
     def _base_headers(self, status: int, ctype: str, length: int | None, extra: dict | None = None):
+        if self._must_close(status):
+            extra = {**(extra or {}), "Connection": "close"}
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         if length is not None:
@@ -225,19 +227,26 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def send_error_json(self, status: int, message: str):
-        # An unread request body would be parsed as the next request: drop the connection.
-        extra = {"Connection": "close"} if self._unread_body() else None
-        self.send_json({"error": message}, status, extra)
+        self.send_json({"error": message}, status)
 
-    def _unread_body(self) -> bool:
+    def _must_close(self, status: int) -> bool:
+        """Left on the connection, request body bytes would be parsed as the next request.
+        A small body a successful reply ignored is skipped; otherwise the connection ends."""
+        if self.headers.get("Transfer-Encoding"):  # chunked bodies are never read
+            return True
         if self._body_read:
             return False
-        if self.headers.get("Transfer-Encoding"):
-            return True
         try:
-            return int(self.headers.get("Content-Length") or 0) != 0
+            length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return True
+        if length == 0:
+            return False
+        if status >= 400 or not 0 < length <= MAX_BODY:
+            return True
+        self.rfile.read(length)
+        self._body_read = True
+        return False
 
     def read_json(self, limit: int = MAX_BODY) -> dict:
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()

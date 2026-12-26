@@ -840,10 +840,13 @@ class WebApiTests(WebCase):
         release = threading.Event()
 
         def hold_delete():
-            with self.env.db.conn() as c:
-                c.execute("DELETE FROM sources WHERE id = 93")
-                started.set()
-                release.wait(5)
+            try:
+                with self.env.db.conn() as c:
+                    c.execute("DELETE FROM sources WHERE id = 93")
+                    started.set()
+                    release.wait(5)
+            finally:
+                self.env.db.close()  # this thread's own connection
 
         holder = threading.Thread(target=hold_delete)
         holder.start()
@@ -948,11 +951,11 @@ class WebApiTests(WebCase):
         conn.request(
             "POST",
             "/api/login",
-            body=b"\xff\xfe",
+            body=b"\xff",
             headers={
                 "Content-Type": "application/json",
                 "X-Requested-With": "aiolineup",
-                "Content-Length": "2",
+                "Content-Length": "1",
             },
         )
         resp = conn.getresponse()
@@ -980,6 +983,33 @@ class WebApiTests(WebCase):
                 self.assertIn(status, data.split(b"\r\n", 1)[0])
                 self.assertIn(b"Connection: close", data)
                 self.assertEqual(data.count(b"HTTP/1.1 "), 1)
+
+    def test_leftover_body_bytes_never_become_a_request(self):
+        smuggled = "GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+        last = "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+
+        def replies(head, body):
+            with socket.create_connection(("127.0.0.1", self.port), 5) as sock:
+                sock.sendall(f"{head}Host: x\r\n\r\n{body}".encode())
+                return b"".join(iter(lambda: sock.recv(65536), b""))
+
+        # A body nobody reads is skipped on success, and only the real next request runs.
+        data = replies(
+            f"GET /health HTTP/1.1\r\nContent-Length: {len(smuggled)}\r\n", smuggled + last
+        )
+        self.assertEqual(data.count(b"HTTP/1.1 200"), 2, data)
+        # A chunked body is never read, so the connection ends with the reply.
+        cookie = self.login()
+        for extra in ("", "Content-Length: 2\r\n"):
+            with self.subTest(extra):
+                data = replies(
+                    "PUT /api/settings HTTP/1.1\r\nContent-Type: application/json\r\n"
+                    f"X-Requested-With: aiolineup\r\nCookie: {cookie}\r\n"
+                    f"Transfer-Encoding: chunked\r\n{extra}",
+                    "{}" + smuggled,
+                )
+                self.assertEqual(data.count(b"HTTP/1.1 "), 1, data)
+                self.assertIn(b"Connection: close", data)
 
     def test_wrong_json_types_and_surrogates_are_400(self):
         with self.env.db.conn() as c:
@@ -1039,6 +1069,12 @@ class PublicUrlConfigTests(unittest.TestCase):
                     self.assertEqual(env.cfg.public_url, kept)
                 finally:
                     env.close()
+
+    def test_ignored_public_url_is_not_written_to_the_log(self):
+        with self.assertLogs("aiolineup", "WARNING") as logs:
+            env = TempEnv(PUBLIC_URL="https://user:secretpass@iptv.example.com")
+            env.close()
+        self.assertNotIn("secretpass", "".join(logs.output))
 
 
 if __name__ == "__main__":
