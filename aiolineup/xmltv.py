@@ -81,7 +81,7 @@ class IndexEntry:
     epg_id: str
     display_name: str = ""
     programmes: int = 0
-    # Time span of the programmes (unix seconds); tracked for wanted ids only,
+    # Time span of the programmes (unix seconds); tracked for every id,
     # so routing can skip a source whose data is entirely outside the window.
     first_start: int | None = None
     last_stop: int | None = None
