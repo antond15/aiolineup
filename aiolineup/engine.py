@@ -33,7 +33,7 @@ EPG_DEBOUNCE_SECONDS = 15
 SCHEDULE_STALE_SECONDS = 12 * 3600
 MAX_JSON_OBJECT = 4 * 1024 * 1024  # one feeds.json object is a few hundred bytes
 # AIOStreams' M3U addon limits (decimal; builtins/m3u at 89f03f6): playlist and decompressed
-# guide bytes, programmes and channels it reads at most.
+# guide bytes, programmes and playlist entries it reads at most.
 AIOSTREAMS_PLAYLIST_BYTES = 16_000_000
 AIOSTREAMS_GUIDE_BYTES = 128_000_000
 AIOSTREAMS_PROGRAMMES = 200_000
@@ -141,7 +141,7 @@ class Channel:
     key: str
     name: str
     tvg_id: str
-    out_id: str  # id used in the generated playlist and guide
+    out_id: str  # tvg-id, else name; exported_ids may add ~N or shorten it for the feeds
     logo: str = ""
     categories: list[str] = field(default_factory=list)
     countries: list[str] = field(default_factory=list)
@@ -631,7 +631,8 @@ class Engine:
         return self.cfg.cache_dir / f"m3u-{source_id}.download"
 
     def refresh_m3u(self, src) -> bool:
-        """Returns True if the stored channel list changed.
+        """Returns True after a download with channels was stored, even if nothing in it
+        changed; False on HTTP 304 or a failure.
 
         The playlist is downloaded to a temp file and parsed line by line straight into the
         database, so memory stays flat however long the list is. Old rows are replaced in the

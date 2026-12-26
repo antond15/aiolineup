@@ -519,7 +519,8 @@ views.add = async (main) => {
     });
     const logo = it.logo ? h("img", { class: "logo", src: it.logo, loading: "lazy", referrerpolicy: "no-referrer", alt: "", onerror: (e) => e.target.remove() }) : "";
     const streamsText = h("span", { class: "muted", text: `${it.streams} ${it.streams === 1 ? "stream" : "streams"}` });
-    // Every shown category is sent to the playlist; an own list says it was edited.
+    // Every shown category is listed (the playlist carries at most the first 8, without case
+    // repeats); an own list says it was edited.
     const catTags = [...it.categories.map((c) => h("span", { class: "tag", text: c })),
       it.category_edited ? h("span", { class: "tag edited", text: "edited" }) : null].filter(Boolean);
     const plainTags = [...it.countries, ...it.languages].map((c) => h("span", { class: "tag", text: c }));
@@ -955,7 +956,7 @@ views.channels = async (main) => {
     if (view === "chosen") run();
   }
   // What the open guide section shows: it is redrawn when this changes, not on every poll.
-  const guideSig = (c) => JSON.stringify([c.mapping, c.mapping_source, c.coverage && [c.coverage.epg_id, c.coverage.source, c.coverage.now],rebuilding(c), c.diagnosis && c.diagnosis.suggestions.map((s) => [s.source_id, s.epg_id, s.now && s.now.start]), c.diagnosis && c.diagnosis.found.map((f) => f.usable)]);
+  const guideSig = (c) => JSON.stringify([c.mapping, c.mapping_source, c.coverage && [c.coverage.epg_id, c.coverage.source, c.coverage.now], rebuilding(c), c.diagnosis && c.diagnosis.suggestions.map((s) => [s.source_id, s.epg_id, s.now && s.now.start]), c.diagnosis && c.diagnosis.found.map((f) => f.usable)]);
 
   // The panel: one channel, saved field by field. Sections are separate boxes so a save
   // redraws only its own section and keyboard focus stays where it was.
