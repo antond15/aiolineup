@@ -57,7 +57,6 @@ _DERIVED_KV = (
     "schedule_scanned",
     "metadata_state",
 )
-_USER_TABLES = ("selections", "category_overrides", "channel_edits", "stream_prefs", "epg_mappings")
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 _MAX_INT = 2**63 - 1  # what SQLite stores
 # Text from a playlist has no length the app enforces, so only the 12 MiB file cap bounds it.
@@ -360,8 +359,8 @@ def apply(engine: Engine, backup: Backup) -> int:
     settings = {**DEFAULT_SETTINGS, **backup.settings}
 
     def write(c) -> None:
-        c.execute("DELETE FROM sources")  # cascades the cached playlists and guides
-        for table in _USER_TABLES:
+        # sources comes first: deleting it cascades the cached playlists and guides.
+        for table, _, _ in _SECTIONS.values():
             c.execute(f"DELETE FROM {table}")
         c.execute(f"DELETE FROM kv WHERE key IN ({','.join('?' * len(_DERIVED_KV))})", _DERIVED_KV)
         for section, (table, columns, _) in _SECTIONS.items():

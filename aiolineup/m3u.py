@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 # key="value" | key='value' | key=value
@@ -29,11 +29,7 @@ class Entry:
     directives: list[str] = field(default_factory=list)
 
     def attr(self, name: str) -> str:
-        name = name.lower()
-        for key, value in self.attrs.items():
-            if key.lower() == name:
-                return value.strip()
-        return ""
+        return _ci(self.attrs, name.lower())
 
     @property
     def tvg_id(self) -> str:
@@ -183,12 +179,12 @@ def split_tvg_id(tvg_id: str) -> tuple[str, str]:
     return base, feed
 
 
-def country_from_id(tvg_id: str) -> str:
+def country_from_id(tvg_id: str, case: Callable[[str], str] = str.upper) -> str:
     base, _ = split_tvg_id(tvg_id)
     if "." in base:
         suffix = base.rsplit(".", 1)[1]
         if len(suffix) == 2 and suffix.isalpha():
-            return suffix.upper()
+            return case(suffix)
     return ""
 
 

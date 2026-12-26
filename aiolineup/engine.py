@@ -317,8 +317,8 @@ class Engine:
             for cat in m3u.categories(entry.group):
                 if cat not in ch.categories:
                     ch.categories.append(cat)
-            countries = _split_list(entry.attr("tvg-country").upper()) or (
-                [m3u.country_from_id(entry.tvg_id)] if m3u.country_from_id(entry.tvg_id) else []
+            countries = _split_list(entry.attr("tvg-country").upper()) or _split_list(
+                m3u.country_from_id(entry.tvg_id)
             )
             for c in countries:
                 if c not in ch.countries:
@@ -1304,7 +1304,8 @@ class Engine:
                         (
                             r,
                             _name_tokens(
-                                r["display_name"] or r["epg_id"], _id_country(r["epg_id"])
+                                r["display_name"] or r["epg_id"],
+                                m3u.country_from_id(r["epg_id"], str.lower),
                             ),
                         )
                         for r in rows
@@ -1559,12 +1560,6 @@ _TOKEN_ALIASES = {
     "a": "&",
 }
 _TOKEN_NOISE = {"hd", "sd", "fhd", "uhd", "4k", "hevc", "channel", "&"}
-
-
-def _id_country(epg_id: str) -> str:
-    base, _ = m3u.split_tvg_id(epg_id)
-    tail = base.rsplit(".", 1)[-1] if "." in base else ""
-    return tail.lower() if len(tail) == 2 and tail.isalpha() else ""
 
 
 def _name_tokens(text: str, *drop: str) -> frozenset[str]:
