@@ -31,14 +31,16 @@ migrations run on startup; downgrades are not supported (see Migrations). Afterw
 
 The SQLite schema is versioned with `PRAGMA user_version`; `db.py` migrates on startup. There is
 no separate migration step, and a downgrade is not supported. Each upgrade runs in one
-transaction, so a failed one leaves the file as it was and the container stops. Schema 6 (channel
+transaction, so a failed one keeps the old data and schema version (new empty tables may already
+have been added) and the app does not start. Schema 6 (channel
 numbers) makes the number required: an older image on a v6 file cannot select channels, so a
 rollback past it needs a copy of `/data` taken before the upgrade.
 
 ## Healthchecks
 
 `GET /health` from inside the container every 30 s (5 s timeout, 30 s start period, 3 retries),
-defined in both the `Dockerfile` and `docker-compose.yml`.
+defined in both the `Dockerfile` and `docker-compose.yml`. Both use the container's `PORT`, by
+default 8080.
 
 ## Logs
 
@@ -49,8 +51,9 @@ panel may log the full request URL, including the token, so check its access-log
 ## Backups
 
 All state is in the data volume (`/data`): the SQLite database (sources, selections, EPG
-mappings, settings), `feed_token` if generated, cached raw guides and the generated feeds. Only
-the database holds anything that cannot be rebuilt by a refresh.
+mappings, settings), `feed_token` if generated, `session_secret`, cached raw guides and the
+generated feeds. A refresh cannot rebuild the database or these secrets: a lost `feed_token`
+changes the feed URLs, and a lost `session_secret` only signs you out.
 
 Settings → Backup keeps the admin's own work as one JSON file (manual backups only):
 
@@ -70,17 +73,15 @@ Settings → Backup keeps the admin's own work as one JSON file (manual backups 
   settings. It holds no cache, stats, feed token, admin password or session secret.
 - **Logins in source URLs.** Source URLs are exported exactly, so a login or key in a source's
   query string is in the file. Keep the file private, like the feed URLs.
-- **Keep the feed URLs.** The feed token is not in the file. Set `FEED_TOKEN` (on Coolify,
-  `SERVICE_HEX_64_FEEDTOKEN`) to the old value before the first start of a new deployment, or the
+- **Keep the feed URLs.** The feed token is not in the file. Set `FEED_TOKEN` (with the Compose
+  file, `SERVICE_HEX_64_FEEDTOKEN`) to the old value before the first start of a new deployment, or the
   feed URLs change and must be entered again in AIOStreams. The channel ids AIOStreams sees
   follow the order channels were added, which the file keeps (`added_at`), so they survive.
 - **Memory:** `scripts/measure_memory.py <backup.json>` runs the import and an export into a
-  throwaway database. The densest file there can be (11.9 MiB, 213 000 one-word category rows)
-  peaks at 115 MiB RSS (interpreter baseline 26 MiB), 1.9 s; a typical large one (14.9 MiB,
-  10 000 channels with categories, own names, mappings and stream choices) peaked at 88 MiB.
-  A 17 MiB dense file reached 155 MiB, which is why the cap is 12 MiB: it keeps the worst case
-  under the 128 MiB bar and the container's 256 MiB limit. Rows are held as tuples and each
-  section of the parsed file is freed once it is checked.
+  throwaway database. In one measurement (2026-12-26), an 11.9 MiB file of 213 000 one-word
+  category rows peaked at 114 MiB RSS (interpreter baseline 26 MiB) and took 2.0 s to check and
+  apply. This is one measurement, not a worst case; the container's limit is 256 MiB. Rows are
+  held as tuples and each section of the parsed file is freed once it is checked.
 
 The data volume itself is not backed up by the service. If it is lost: deploy a fresh instance
 with the same environment variables, sign in, and import the last exported file; the refresh that
@@ -89,6 +90,6 @@ follows fetches the sources again.
 ## Trying the stack locally
 
 ```sh
-cp .env.example .env    # set SERVICE_PASSWORD_ADMIN and SERVICE_HEX_64_FEEDTOKEN
-docker compose up -d --build    # add ports: ["8080:8080"] to reach it from the host
+cp .env.example .env    # set SERVICE_PASSWORD_ADMIN
+docker compose up -d --build    # add ports: ["127.0.0.1:8080:8080"] to reach it from the host
 ```

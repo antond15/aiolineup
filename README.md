@@ -73,8 +73,9 @@ Open http://localhost:8080 and sign in as `admin`. Then:
 
 `docker-compose.yml` defines the same container with a named volume, a health check and a
 256 MiB memory limit. Its variable names (`SERVICE_PASSWORD_ADMIN`, `SERVICE_HEX_64_FEEDTOKEN`,
-`SERVICE_URL_AIOLINEUP_8080`) follow a convention some hosting panels use to generate secrets.
-Elsewhere, set them in a `.env` file:
+`SERVICE_URL_AIOLINEUP`) follow a convention some hosting panels use to generate secrets.
+The file passes them to the app as `ADMIN_PASSWORD`, `FEED_TOKEN` and `PUBLIC_URL`. Elsewhere,
+set them in a `.env` file:
 
 ```sh
 cp .env.example .env     # set SERVICE_PASSWORD_ADMIN (the app refuses to start while it is empty)
@@ -102,8 +103,8 @@ ADMIN_PASSWORD="$ADMIN_PASSWORD" HOST=127.0.0.1 DATA_DIR=./data python3 -m aioli
   Without it, the URLs shown in the UI come from the request headers, and the optional guide
   link inside the playlist is left out.
 * **Keep the `/data` volume.** It holds the SQLite database (sources, selections, mappings,
-  settings), the generated feed token, cached guides and the built feeds. Only the database
-  can't be rebuilt by a refresh, so back it up if your selections matter to you.
+  settings), the generated feed token, cached guides and the built feeds. A refresh can't
+  rebuild the database or the token, so back them up if your selections matter to you.
 * **Keep the feed token stable.** If you don't set `FEED_TOKEN`, one is generated on first
   start and stored in `/data/feed_token`. Losing it changes your feed URLs.
 * **Updating:** pull, rebuild and restart. Schema migrations run on startup. Downgrades are
@@ -119,10 +120,10 @@ The container runs as a non-root user (uid 10001), listens on port 8080 and answ
 | `ADMIN_PASSWORD` | required | Web UI password, at least 8 characters. Changing it signs out all sessions. |
 | `ADMIN_USER` | `admin` | Web UI user name. |
 | `FEED_TOKEN` | generated | Secret part of the feed URLs: at least 16 characters of `[A-Za-z0-9_-]`, e.g. from `openssl rand -hex 32`. |
-| `PUBLIC_URL` | from request headers | Public base URL, used for the feed URLs shown in the UI and the playlist's guide link. |
+| `PUBLIC_URL` | from request headers | Public base URL, used for the feed URLs shown in the UI and the playlist's guide link. An unusable value is ignored with a warning. |
 | `REFRESH_SECONDS` | `21600` | Automatic refresh interval (6 h). `0` turns it off. |
 | `REQUEST_TIMEOUT` | `60` | Socket timeout in seconds for upstream requests. A whole download is capped at 15 min. |
-| `M3U_MAX_MB` | `20` | Size limit for a playlist, after decompression. |
+| `M3U_MAX_MB` | `20` | Size limit for a playlist, both as downloaded and after decompression. |
 | `EPG_MAX_DOWNLOAD_MB` | `200` | Size limit for a guide download (compressed). |
 | `EPG_MAX_DECOMPRESSED_MB` | `1024` | Limit on decompressed guide XML (guards against gzip bombs). |
 | `ALLOW_PRIVATE_SOURCES` | `false` | Allow sources on LAN, loopback or link-local addresses. |
@@ -133,6 +134,8 @@ The container runs as a non-root user (uid 10001), listens on port 8080 and answ
 | `LOG_LEVEL` | `INFO` | Python log level. |
 
 Guide window (days ahead, hours back) and language lookup are set in the UI under **Settings**.
+With the Compose file, set `ADMIN_PASSWORD`, `FEED_TOKEN` and `PUBLIC_URL` through the
+`SERVICE_*` names above; it does not pass `ALLOW_PRIVATE_SOURCES` or `SECURE_COOKIES` on.
 
 ## Using the feeds
 
@@ -153,14 +156,17 @@ passwords.
 * Every channel in the playlist has a `tvg-id` that matches its guide entry, so players match
   them reliably. Country and language are added as `tvg-country` and `tvg-language` where known.
   When two selected channels would read as one in AIOStreams (same id ignoring case, or one is
-  the other plus `@HD`), the one selected later gets `~2` after its id.
+  the other plus `@SD`, `@HD`, `@FHD`, `@UHD` or `@4K`), the one selected later gets `~2` after
+  its id.
 * If your player only takes a playlist, turn on the guide link in **Settings**. It adds an
   `x-tvg-url` header pointing at `epg.xml` (needs `PUBLIC_URL`).
-* Players cache sources too, so a change can take a few minutes to appear.
+* Players cache sources too. AIOStreams by default keeps the playlist for 6 h and the guide for
+  12 h, so a change can take that long to appear there.
 * Every stream of a channel carries the same title (the channel's name) and `tvg-id`, and
   upstream `tvg-name` is dropped, so AIOStreams shows alternatives as one channel and matches
   the guide by id. Channels whose names collide get their id appended to the guide's display
-  name. AIOStreams keeps at most 8 addresses per channel; other players use them all.
+  name. AIOStreams offers at most the first 8 addresses of a channel; the playlist lists every
+  stream that is switched on.
 * AIOStreams reads a playlist up to 16 MB with 10 000 entries, and a guide up to 128 MB
   decompressed with 200 000 programmes. The UI warns you when a feed passes one. A few dozen
   channels with a week of data come to a few MiB.
@@ -190,9 +196,9 @@ Details are in [docs/features.md](docs/features.md#security).
 
 ## Resource use
 
-Guides are streamed and filtered as they are read, never loaded whole. Filtering a guide of
-several hundred MiB takes a few tens of MiB of memory, a running instance idles at around
-40 MiB, and it uses no CPU between refreshes. Small servers handle it fine.
+Guides are streamed and filtered as they are read, never loaded whole. In one measurement
+(2026-12-26), filtering a 480 MiB guide peaked at 23 MiB of memory. A running instance idles at
+around 40 MiB, and its background worker sleeps between jobs. Small servers handle it fine.
 `scripts/measure_memory.py` measures peak memory for your own guides.
 
 ## Limitations

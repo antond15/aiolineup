@@ -1348,7 +1348,7 @@ function backupPanel(main) {
       h("dl", { class: "envlist" },
         ...[["Sources", n.sources], ["Channels", n.channels], ["Guide mappings", n.guide_mappings], ["Settings", n.settings]]
           .map(([k, v]) => h("div", { class: "row" }, h("dt", { text: k }), h("dd", { class: "num", text: fmtNum(v) })))),
-      noteLine("Importing replaces all current sources, channels and settings. A refresh of all sources starts right after."),
+      noteLine("Importing replaces all current sources, channels and settings. A refresh of all enabled sources starts right after."),
       message,
       h("div", { class: "actions" }, replace, cancel));
     review.hidden = false;
@@ -1397,7 +1397,7 @@ views.settings = async (main) => {
         } catch (err) { fail(err); }
       } },
         h("div", { class: "settings" },
-          field("EPG days ahead", f.epg_days, "Programmes starting later are dropped. 0 keeps everything.", "f-days"),
+          field("EPG days ahead", f.epg_days, "Programmes starting later are dropped. 0 sets no limit ahead.", "f-days"),
           field("EPG hours of history", f.epg_past_hours, "Programmes that ended longer ago are dropped.", "f-past"),
           check("Look up language metadata", f.enrich_languages, "Reads channel languages from the iptv-org API (feeds.json) for filtering and tvg-language."),
           field("Metadata URL", f.metadata_url, null, "f-meta"),

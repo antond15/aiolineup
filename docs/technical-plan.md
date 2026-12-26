@@ -5,8 +5,8 @@
 A self-hosted filter between public IPTV sources (iptv-org M3U playlists, XMLTV guides such as
 iptv-epg.org) and AIOStreams' built-in M3U addon. One admin whitelists channels; the service serves a filtered
 `playlist.m3u` and `epg.xml` at stable, token-protected URLs. Constraints that shape everything:
-it runs in a 256 MiB container (low memory is a goal), upstream guides reach ~487 MiB of XML, AIOStreams reads at most a 16 MB playlist
-(10 000 entries) and a 128 MB guide (200 000 programmes), merges streams into one channel only
+it runs in a 256 MiB container (low memory is a goal), upstream guides reach ~487 MiB of XML, AIOStreams by default reads at most a 16 MB playlist
+and a 128 MB guide (200 000 programmes), never more than 10 000 entries, merges streams into one channel only
 when `tvg-id` and title both match, and matches the guide by lowercase `tvg-id`, then by name. Metadata only: no stream proxying, no DRM/geo circumvention.
 
 ## Architecture
@@ -30,11 +30,11 @@ See the Development section of the [README](../README.md) (layout block).
 ## Security
 
 Single admin with a signed session cookie (HttpOnly, SameSite=Strict, 30 days), login rate limit
-(10 failures / 15 min), CSRF blocked by JSON body + `X-Requested-With` + same-origin. Feeds need
+(10 failures / 15 min), CSRF blocked by `X-Requested-With` + same-origin, data only as a JSON body. Feeds need
 only the path token (constant-time compare, masked in logs). SSRF: http/https only, public
 address check on every hop (embedded IPv4 checked for NAT64 and similar forms), connection
 pinned to the checked addresses, ≤5 redirects, size limits during
-download and decompression. Expat rejects external entities, DTDs and expansion bombs. Strict
+download and decompression. Expat loads no external entities or DTDs and rejects expansion bombs. Strict
 CSP, upstream text via `textContent` only. Secrets from env or `/data` only.
 
 ## Data model
@@ -48,7 +48,7 @@ output rules. `epg_schedule` holds every guide channel's programmes from scan
 time to 48 hours later (title, start, stop), so My channels can show what is on now; a scan
 streams them to a temp file and they replace the source's rows in the same transaction as
 `epg_channels`, before the cached files are swapped. An unchanged guide (HTTP 304) is
-re-scanned from its cached copy once its schedule is 12 hours old. Channel identity: `tvg-id` case-insensitive, else the cleaned exact name. A
+re-scanned from its cached copy once its schedule is 12 hours old. Channel identity: `tvg-id`, else the cleaned name, both compared ignoring case and accents. A
 stream is a duplicate only when URL and directives match (`#EXTGRP` is a category, not a
 directive, and is ignored).
 
@@ -82,14 +82,14 @@ channel sends no stream (and is not counted in the playlist stats) until one ret
 keeps the rows of streams it cannot list (a disabled playlist, gone upstream) after the listed
 ones, so an off stream stays off when it comes back; null forgets them too.
 `channel_edits(channel_key, name, logo)` holds the admin's own name (1 to 200 characters) and
-logo URL (http/https, at most 2048 characters, no `"`); neither holds a control character or one
+logo URL (https when set or changed in the app, an older or imported http one is kept; at most 2048 characters, no `"`); neither holds a control character or one
 XML 1.0 forbids (U+FFFE, U+FFFF, surrogates), which would make the whole guide unreadable. NULL
 means the source value; it is kept on deselect. `Channel.name` stays the source
 name and `feed_name`/`feed_logo` apply the edit, so exported ids and guide matching never
 change with a rename. API: `PUT /api/channel/number`, `PUT /api/channel/streams`
 (`[{sig, on}]` in feed order, or null), `PUT /api/channel/edit` (`name`, `logo`; `""` or null
 resets); `GET /api/channel` lists `feed_streams` with their `sig` and `url_repeat` (an earlier
-on stream has the same URL, so AIOStreams ignores this one), and the own name and logo also for
+on stream has the same address, compared up to the first `|`), and the own name and logo also for
 a selected channel missing upstream; `GET /api/channels` takes
 `sort=number`. A number or stream change rebuilds the playlist; a name or logo change on a
 selected channel also queues the guide (15 s debounce).
@@ -119,7 +119,9 @@ selected channel also queues the guide (15 s debounce).
   (lowercase, whitespace and `_` as one space) gets `display-name` `<name> (<id>)`, so a channel
   without programmes never takes a namesake's through the name fallback. The UI warns when a feed
   passes an AIOStreams limit.
-- A failed fetch keeps the last good data and is shown per source.
+- A failed fetch keeps the last good data and is shown per source. A failed build keeps the old
+  files, except that on a data folder without hard links a failed gzip swap keeps the new plain
+  guide and removes the gzip copy.
 
 ## Background jobs
 
@@ -144,7 +146,8 @@ feed token, password or session secret. Source URLs are exported exactly.
 
 - `aiolineup/backup.py`: `export` (one read transaction, rows streamed to an anonymous temp
   file, sent with `Content-Length`), `check` (every row validated with the rules the API uses,
-  which live in `aiolineup/rules.py`; mappings must name a guide in the file; numbers unique),
+  which live in `aiolineup/rules.py`; a mapping that names a guide must name one in the file;
+  numbers unique),
   `apply` (one transaction).
 - Routes: `GET /api/backup`; `POST /api/backup/import` (the file as the JSON body, 12 MiB cap;
   `?check=1` validates and returns the summary only).

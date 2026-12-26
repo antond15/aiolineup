@@ -19,15 +19,17 @@ download or transcode streams, and does not get around DRM, subscriptions or geo
 Success criteria:
 
 - With both feed URLs added to AIOStreams' M3U addon, every selected channel shows up through
-  AIOStreams with its alternatives grouped. Channels that the EPG page shows as matched have
-  now/next guide data. A selection change appears within about 10 minutes without reinstalling
-  the addon, and both feeds stay within the addon's size limits.
+  AIOStreams with its alternatives grouped. Channels that My channels shows as matched have
+  now/next guide data. A selection change updates AIOLineup's own feeds within about 10 minutes;
+  AIOStreams shows it, without reinstalling the addon, when its own cache (by default 6 h for the
+  lineup, 12 h for the guide) runs out. Both feeds stay within the addon's size limits.
 - The admin UI works equally well on a phone and on a desktop, and `DESIGN.md` describes it
   (tokens, typography, components) so later UI work can check itself against it.
 
 ## Positioning
 
-- **Small and frugal.** One stdlib-only process that filters a 487 MiB guide in ~26 MiB RSS.
+- **Small and frugal.** One stdlib-only process that filters a 480 MiB guide in 23 MiB peak RSS
+  (one measurement, 2026-12-26).
 - **Nothing automatic that could be wrong.** No auto-selection, no name-based merging or EPG
   matching; similarity is only offered as a suggestion.
 
@@ -39,7 +41,7 @@ Success criteria:
 
 ## Capabilities and Constraints
 
-- Areas: Overview (feed URLs, status), Channels, Sources, EPG, Settings.
+- Areas: Overview (feed URLs, status), My channels, Add channels, Sources, Settings.
 - Hard constraints: 256 MiB container, feeds under the M3U addon's limits, single admin
   login, strict CSP, English UI, dark theme only (no light theme).
 - Terminology: source, channel, stream (alternative), selection, guide/EPG, mapping, feed.

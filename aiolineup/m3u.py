@@ -159,9 +159,9 @@ def fold(value: str) -> str:
 def channel_key(entry: Entry) -> str:
     """Stable identity used for selections.
 
-    With a tvg-id the id is authoritative (case-insensitive). Without one we fall
-    back to the exact cleaned name: identical names across playlists are treated
-    as the same channel, but similar names never are.
+    With a tvg-id the id is authoritative. Without one we fall back to the cleaned
+    name. Both are compared ignoring case and accents: the same name across
+    playlists is the same channel, but similar names never are.
     """
     tvg_id = entry.tvg_id
     if tvg_id:

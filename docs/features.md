@@ -6,21 +6,22 @@ The README gives the overview. This page lists the exact rules the service follo
 
 * M3U playlists and XMLTV guides can be added, edited, enabled, disabled, deleted and
   refreshed. Each source shows its status, last success time and last error.
-* Refreshes run on a schedule (`REFRESH_SECONDS`, every 6 h by default) and send
-  `ETag`/`Last-Modified`, so an unchanged source costs one request.
+* Refreshes run on a schedule (`REFRESH_SECONDS`, every 6 h by default) and send the source's
+  last `ETag`/`Last-Modified`, so an unchanged source that supports them is not downloaded again.
 * A failed refresh never replaces the last good data.
 * A new install starts with no sources.
 
 ## Channel identity
 
-* With a `tvg-id`, the id is the identity, compared case-insensitively. Feeds of one channel
+* With a `tvg-id`, the id is the identity, compared ignoring case and accents. Feeds of one channel
   with different `@feed` suffixes, such as `France24.fr@English` and `France24.fr@French`, stay
   separate channels, because they are different feeds.
-* Without a `tvg-id`, the identity is the exact name after removing quality and status tags
-  such as `(1080p)`, `[Geo-blocked]` or `[Not 24/7]`. Similar names are never merged.
+* Without a `tvg-id`, the identity is the name after removing quality and status tags such as
+  `(1080p)`, `[Geo-blocked]` or `[Not 24/7]`, compared the same way. Similar names are never
+  merged.
 * Entries with the same identity from any source become one channel with several streams. A
-  stream counts as a duplicate only when its URL *and* its `#EXTVLCOPT`/`#KODIPROP` directives
-  match. Every other alternative is kept.
+  stream counts as a duplicate only when its URL *and* its `#EXTVLCOPT`/`#KODIPROP`/`#EXTHTTP`
+  directives match. Every other alternative is kept.
 
 ## Whitelist
 
@@ -30,7 +31,8 @@ The README gives the overview. This page lists the exact rules the service follo
   comes back by itself when it reappears.
 * The Add channels page searches by name (the own name and the source name) or `tvg-id`,
   filters by source, category, country, language, selection and guide coverage, can select or
-  deselect everything a filter matches, and shows the number of each selected channel.
+  deselect everything a filter matches, and shows the number of each selected channel that a
+  playlist still has.
 * The My channels page lists the selected channels by number. A row's number is a field (type,
   Enter, the list re-sorts); a click on the row opens a panel with the number, own name and
   logo, category, streams (order, on/off, a divider after the 8th stream AIOStreams offers)
@@ -47,15 +49,15 @@ The README gives the overview. This page lists the exact rules the service follo
 
 ## Metadata
 
-* Category comes from `group-title`.
+* Category comes from `group-title`, or else `#EXTGRP`.
 * Country comes from `tvg-country`, or else from the country code in ids like `CNN.us`.
 * Language comes from `tvg-language`, or else from the iptv-org channel database
   (`feeds.json`) when **Settings → Look up language metadata** is on.
 
 ## Output playlist
 
-* Original attributes and `#EXTVLCOPT`/`#KODIPROP` directives are kept. Upstream URL changes
-  appear after the next refresh.
+* Original attributes and `#EXTVLCOPT`/`#KODIPROP`/`#EXTHTTP` directives are kept. Upstream URL
+  changes appear after the next refresh.
 * Every channel carries a `tvg-id` that matches its entry in the generated guide. A channel
   without an upstream id gets a generated one, so players group its alternatives into one
   channel.
@@ -78,45 +80,52 @@ The README gives the overview. This page lists the exact rules the service follo
 * Guides can be plain XML or `.gz`. They are downloaded to disk and parsed incrementally, and
   every element that isn't needed is discarded as soon as it is read.
 * **Automatic matching** tries the exact `tvg-id`, then the id without its `@feed` suffix
-  (`CNN.us@East` → `CNN.us`). Ids are compared ignoring case and accents, and leftover
+  (`CNN.us@East` → `CNN.us`). A channel without a `tvg-id` uses its source name as the id.
+  Ids are compared ignoring case and accents, and leftover
   character references are decoded, so `TéléQuébec.ca` and a double-escaped
   `T&#xE9;l&#xE9;Qu&#xE9;bec.ca` both match `TeleQuebec.ca@SD`.
 * **Manual mappings** cover everything else. A channel's panel on My channels searches the
-  guides' channel lists by id or display name, ignoring accents.
-* **One guide per channel.** Each channel takes its programmes from the highest-priority guide
-  that has programmes for it inside the output window. A guide that only declares the channel,
-  or has only stale data for it, falls through to the next one. Guides are never merged into
-  overlapping schedules.
-* **Coverage report.** For each selected channel without guide data, My channels (filter "Needs guide") says why: not
-  listed in any guide, listed without programmes, or listed with programmes outside the window.
-  It also shows each guide's download status and channel counts, and guide channels with a
-  similar name as clickable suggestions. Suggestions are never applied automatically.
+  guides' channel lists by id or display name, ignoring accents. A mapped id is the only id tried.
+* **One guide per channel.** Guides are tried in this order: the one a manual mapping was picked
+  from, then the enabled guides by priority; within a guide, the full id comes first. The channel
+  takes its programmes from the first guide with at least one programme for it inside the output
+  window. Guides are never merged into overlapping schedules.
+* **Coverage report.** My channels (filter "Needs guide") marks a channel that still needs a guide as
+  "Not found", "No current data", waiting for a rebuild, or with its number of suggested matches,
+  and the channel's panel says what the guides list for it. It warns when a guide failed to
+  download; Sources shows each guide's channel count. Guide channels with a similar name are
+  clickable suggestions, never applied automatically.
 * Channel ids in the guide are rewritten to the playlist's `tvg-id`, so clients match them
   exactly.
 * Duplicate programmes are dropped. The window (days ahead, hours back) is set in Settings.
 * When only the selection changes, the guide is rebuilt from the cached copy after a 15 s pause
-  that collects further changes. Nothing is downloaded again.
+  that collects further changes, or at once if a selected channel's exported id changed. Nothing
+  is downloaded again.
 
 ## Feeds
 
 * `playlist.m3u`, `epg.xml` and `epg.xml.gz` under `/feed/<token>/`.
 * Feeds are static files, written to a temp file and moved into place atomically. Clients
   never trigger upstream fetches and never see a half-written file.
-* Responses carry an `ETag`. `epg.xml` is sent gzipped to clients that accept gzip.
+* Responses carry an `ETag`. `epg.xml` is sent gzipped to clients that accept gzip
+  (uncompressed if the gzip file is missing). A feed answers 503 while its file does not exist.
 
 ## Architecture
 
 * Python 3.13, standard library only: `http.server`, `sqlite3`, expat-based
   `ElementTree.iterparse`. One container runs one process.
-* One background worker thread runs all downloads, parsing and feed builds, so jobs never
-  overlap. HTTP handlers only queue work, and repeated requests merge into one job.
+* One background worker thread runs all downloads, playlist and guide parsing and feed builds,
+  so jobs never overlap. HTTP handlers queue this work, and repeated requests merge into one job.
+  The exception: a missing feed file is built before the server starts, and a failed build does
+  not stop the app.
 * The UI is vanilla JS and CSS with no build step (`aiolineup/static/`).
 
 ## Security
 
 * **Admin UI:** signed session cookie (HttpOnly, `SameSite=Strict`, 30 days). Logins are
-  rate-limited to 10 failures per 15 minutes. Every change needs a JSON body and an
-  `X-Requested-With` header, and requests from another origin are refused, which blocks CSRF.
+  rate-limited to 10 failures per 15 minutes. Every change needs an `X-Requested-With` header,
+  and requests from another origin are refused, which blocks CSRF. Data is accepted only as a
+  JSON body sent as `application/json`, and an unclear body length is refused.
 * **Feeds:** only the token in the path is needed, so clients can fetch without logging in.
   Tokens are compared in constant time and replaced with `/feed/***/` in the access log. Query
   strings are never logged.
@@ -132,6 +141,6 @@ The README gives the overview. This page lists the exact rules the service follo
 * **XML:** expat loads no external entities or DTDs and rejects entity-expansion bombs.
 * **UI:** strict Content Security Policy with no inline scripts or styles. Upstream text is
   only ever inserted with `textContent`.
-* **Server:** request bodies are capped at 1 MiB, socket timeouts are 30 s, and at most 32
-  connections are handled at once.
+* **Server:** request bodies are capped at 1 MiB (12 MiB for a backup import), socket timeouts
+  are 30 s, and at most 32 connections are handled at once.
 * **Secrets** come only from the environment or files in the data directory.
