@@ -373,19 +373,23 @@ def assemble(
         stats.size_bytes = tmp_xml.stat().st_size
         stats.gz_size_bytes = tmp_gz.stat().st_size
         previous_xml.unlink(missing_ok=True)
-        had_xml = False
+        had_xml, linked = True, False
         try:
             os.link(out_xml, previous_xml)
-            had_xml = True
+            linked = True
         except FileNotFoundError:
-            pass
+            had_xml = False
+        except OSError as exc:  # a data folder without hard links must still publish
+            log.warning("could not keep a copy of the previous guide: %s", exc)
         os.replace(tmp_xml, out_xml)
         try:
             os.replace(tmp_gz, out_gz)
         except OSError:
             try:
-                if had_xml:
+                if linked:
                     os.replace(previous_xml, out_xml)
+                elif had_xml:  # nothing to restore: drop the gzip file, now out of date
+                    out_gz.unlink(missing_ok=True)
                 else:
                     out_xml.unlink(missing_ok=True)
             except OSError:

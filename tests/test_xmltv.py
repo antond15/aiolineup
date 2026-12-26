@@ -1,4 +1,5 @@
 import calendar
+import gzip
 import json
 import tempfile
 import time
@@ -206,6 +207,38 @@ class AssembleTests(unittest.TestCase):
                 self.assertEqual(
                     set(self.dir.iterdir()),
                     ({out_xml, out_gz} if not restore_fails else {out_xml}) if existing else set(),
+                )
+
+    def test_publishes_without_hard_links_and_never_leaves_a_stale_gzip(self):
+        out_xml, out_gz = self.dir / "guide.xml", self.dir / "guide.xml.gz"
+        replace = xmltv.os.replace
+
+        def fail_gzip(a, b):
+            if b == out_gz:
+                raise OSError("gzip swap failed")
+            replace(a, b)
+
+        def publish():
+            xmltv.assemble([], {}, [], out_xml, out_gz, not_before=None, not_after=None)
+
+        for gzip_fails in (False, True):
+            with self.subTest(gzip_fails=gzip_fails):
+                out_xml.write_bytes(b"old XML")
+                out_gz.write_bytes(b"old gzip")
+                with (
+                    mock.patch.object(xmltv.os, "link", side_effect=PermissionError("no links")),
+                    self.assertLogs(xmltv.log, "WARNING"),
+                ):
+                    if gzip_fails:
+                        with mock.patch.object(xmltv.os, "replace", fail_gzip):
+                            self.assertRaisesRegex(OSError, "gzip swap failed", publish)
+                    else:
+                        publish()
+                self.assertTrue(out_xml.read_bytes().endswith(b"</tv>\n"))
+                if not gzip_fails:
+                    self.assertEqual(gzip.decompress(out_gz.read_bytes()), out_xml.read_bytes())
+                self.assertEqual(
+                    set(self.dir.iterdir()), {out_xml} if gzip_fails else {out_xml, out_gz}
                 )
 
     def test_assembly_accepts_reversed_times_using_start_as_stop(self):
