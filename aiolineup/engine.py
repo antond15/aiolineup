@@ -607,10 +607,27 @@ class Engine:
 
     # ============================================================ refresh: M3U
 
-    def _mark(self, source_id: int, **fields) -> None:
+    def _mark(self, src, *, check_url: bool = True, **fields) -> bool:
         cols = ", ".join(f"{k} = ?" for k in fields)
+        where = "id = ? AND created_at = ?"
+        identity = (src["id"], src["created_at"])
+        if check_url:
+            where += " AND url = ?"
+            identity += (src["url"],)
         with self.db.conn() as c:
-            c.execute(f"UPDATE sources SET {cols} WHERE id = ?", (*fields.values(), source_id))
+            return bool(
+                c.execute(
+                    f"UPDATE sources SET {cols} WHERE {where}", (*fields.values(), *identity)
+                ).rowcount
+            )
+
+    def _require_source(self, src) -> None:
+        # Called inside the write transaction, before replacing any cached rows.
+        if not self.db.one(
+            "SELECT 1 FROM sources WHERE id = ? AND created_at = ? AND url = ?",
+            (src["id"], src["created_at"], src["url"]),
+        ):
+            raise _SourceReplaced
 
     def m3u_download_path(self, source_id: int) -> Path:
         return self.cfg.cache_dir / f"m3u-{source_id}.download"
@@ -659,12 +676,7 @@ class Engine:
                     io.BufferedReader(_ReaderAdapter(reader)), encoding="utf-8", errors="replace"
                 )
                 with self.db.conn() as c:
-                    # The id may have been reused by a new source while we downloaded.
-                    if not c.execute(
-                        "SELECT 1 FROM sources WHERE id = ? AND created_at = ?",
-                        (sid, src["created_at"]),
-                    ).fetchone():
-                        raise sqlite3.IntegrityError("source was replaced")
+                    self._require_source(src)
                     c.execute("DELETE FROM streams WHERE source_id = ?", (sid,))
                     c.executemany(
                         "INSERT INTO streams (source_id, pos, channel_key, title, url, duration, attrs, directives)"
@@ -692,28 +704,25 @@ class Engine:
             finally:
                 fh.close()
         except fetch.NotModified:
-            self._mark(sid, last_attempt=now, last_success=now, last_error=None)
+            with self.db.conn():
+                row = self.db.one("SELECT last_error FROM sources WHERE id = ?", (sid,))
+                status = {"last_attempt": now, "last_success": now}
+                if row is not None and not (row["last_error"] or "").startswith("Skipped "):
+                    status["last_error"] = None
+                self._mark(src, **status)
             return False
         except _EmptyPlaylist:
             self._mark(
-                sid,
+                src,
                 last_attempt=now,
                 last_error=f"No channels found in playlist{self._html_hint(tmp)}.",
             )
             return False
-        except sqlite3.IntegrityError:
-            if (
-                self.db.one(
-                    "SELECT 1 FROM sources WHERE id = ? AND created_at = ?",
-                    (sid, src["created_at"]),
-                )
-                is None
-            ):
-                log.info("source %s was deleted or replaced during its refresh", sid)
-                return False
-            raise
+        except _SourceReplaced:
+            log.info("source %s changed during its refresh", sid)
+            return False
         except (fetch.FetchError, ValueError, OSError, EOFError, zlib.error) as exc:
-            self._mark(sid, last_attempt=now, last_error=str(exc))
+            self._mark(src, last_attempt=now, last_error=str(exc))
             log.warning("source %s refresh failed: %s", sid, exc)
             return False
         finally:
@@ -769,6 +778,10 @@ class Engine:
             finally:
                 fh.close()
         except fetch.NotModified:
+            with self.db.conn():
+                current = self.db.get_kv("metadata_state")
+                if current:
+                    self.db.set_kv("metadata_state", {**current, "error": None})
             return
         except (fetch.FetchError, ValueError, OSError, EOFError, zlib.error) as exc:
             with self.db.conn():
@@ -832,47 +845,42 @@ class Engine:
             else:
                 plan.append((ch, ch.candidates(), None))
         wanted = {c for _, cands, _ in plan for c in cands}
-        # The key also covers the id normalisation and the scan's index (v2: a time span for
-        # every id), so an upgrade re-filters cached guides.
+        # Include the scan index version so an upgrade recalculates cached programme spans.
         wanted_key = hashlib.sha1(
-            "\n".join([f"norm:{xmltv.NORM_VERSION}", "scan:2", *sorted(wanted)]).encode()
+            "\n".join([f"norm:{xmltv.NORM_VERSION}", "scan:3", *sorted(wanted)]).encode()
         ).hexdigest()
         return plan, wanted, wanted_key, export_ids
 
     def _store_scan(
         self,
-        source_id: int,
-        created_at: float,
+        src,
         scan: xmltv.ScanResult,
         wanted_key: str,
         **fields,
     ) -> None:
-        sched = self.schedule_tmp_path(source_id)
+        sched = self.schedule_tmp_path(src["id"])
         try:
-            self._store_scan_rows(source_id, created_at, scan, wanted_key, sched, fields)
+            self._store_scan_rows(src, scan, wanted_key, sched, fields)
         finally:
             sched.unlink(missing_ok=True)
 
     def _store_scan_rows(
         self,
-        source_id: int,
-        created_at: float,
+        src,
         scan: xmltv.ScanResult,
         wanted_key: str,
         sched: Path,
         fields: dict,
     ) -> None:
+        source_id = src["id"]
+
         def schedule_rows(fh):
             for line in fh:
                 lc, start, stop, title = json.loads(line)
                 yield source_id, lc, start, stop, title
 
         with self.db.conn() as c:
-            # The id may have been reused by a new source while we downloaded or scanned.
-            if not c.execute(
-                "SELECT 1 FROM sources WHERE id = ? AND created_at = ?", (source_id, created_at)
-            ).fetchone():
-                raise _SourceReplaced
+            self._require_source(src)
             c.execute("DELETE FROM epg_schedule WHERE source_id = ?", (source_id,))
             if sched.exists():
                 with open(sched, encoding="utf-8", newline="\n") as fh:
@@ -936,19 +944,19 @@ class Engine:
                 schedule_path=self.schedule_tmp_path(sid),
             )
         except fetch.NotModified:
-            self._mark(sid, last_attempt=now, last_success=now, last_error=None)
-            return self._schedule_stale(sid)  # True makes build_epg re-scan the cached copy
-        except (fetch.FetchError, xmltv.GuideError, ValueError) as exc:
+            return self._mark(
+                src, last_attempt=now, last_success=now, last_error=None
+            ) and self._schedule_stale(sid)  # True makes build_epg re-scan the cached copy
+        except (fetch.FetchError, xmltv.GuideError, ValueError, OSError) as exc:
             self.schedule_tmp_path(sid).unlink(missing_ok=True)
-            self._mark(sid, last_attempt=now, last_error=str(exc))
+            self._mark(src, last_attempt=now, last_error=str(exc))
             log.warning("guide source %s refresh failed: %s", sid, exc)
             return False
         # Store before swapping the files: if storing fails, the transaction rolls back and
         # the previous raw guide and fragment stay in place (the caller removes the temp files).
         try:
             self._store_scan(
-                sid,
-                src["created_at"],
+                src,
                 scan,
                 wanted_key,
                 last_attempt=now,
@@ -959,20 +967,27 @@ class Engine:
                 size_bytes=result.size,
             )
         except _SourceReplaced:
-            log.info("guide source %s was deleted or replaced during its refresh", sid)
+            log.info("guide source %s changed during its refresh", sid)
             return False
         except (sqlite3.Error, ValueError, OSError) as exc:
-            self._mark(sid, last_attempt=now, last_error=f"Could not store guide: {exc}")
+            self._mark(src, last_attempt=now, last_error=f"Could not store guide: {exc}")
             log.warning("guide source %s store failed: %s", sid, exc)
             return False
         try:
-            os.replace(tmp_raw, raw)
-            os.replace(tmp_frag, self.fragment_path(sid))
+            try:
+                os.replace(tmp_raw, raw)
+                os.replace(tmp_frag, self.fragment_path(sid))
+            finally:
+                self._check_guide_swap(src)
+        except _SourceReplaced:
+            log.info("guide source %s was deleted or replaced during its file swap", sid)
+            return False
         except OSError as exc:
             # The scan is committed but the files are not in step: clear the keys so the next
             # build re-scans whatever raw file is in place and no 304 trusts an old guide.
             self._mark(
-                sid,
+                src,
+                check_url=False,
                 fragment_key=None,
                 etag=None,
                 last_modified=None,
@@ -988,6 +1003,17 @@ class Engine:
             scan.decompressed_bytes / 2**20,
         )
         return True
+
+    def _check_guide_swap(self, src) -> None:
+        # Deletion removes the row first. If it overlapped the swap, we may have recreated
+        # its files after the delete handler removed them.
+        sid = src["id"]
+        if not self.db.one(
+            "SELECT 1 FROM sources WHERE id = ? AND created_at = ?", (sid, src["created_at"])
+        ):
+            self.raw_path(sid).unlink(missing_ok=True)
+            self.fragment_path(sid).unlink(missing_ok=True)
+            raise _SourceReplaced
 
     def _cleanup_tmp(self, sid: int) -> None:
         for p in (
@@ -1112,14 +1138,16 @@ class Engine:
                     self.cfg.epg_max_decompressed_bytes,
                     schedule_path=self.schedule_tmp_path(sid),
                 )
-                self._store_scan(sid, src["created_at"], scan, wanted_key)
+                self._store_scan(src, scan, wanted_key)
                 try:
                     os.replace(tmp, self.fragment_path(sid))
                 except OSError:
-                    self._mark(sid, fragment_key=None)  # the next build re-scans
+                    self._mark(src, check_url=False, fragment_key=None)  # the next build re-scans
                     raise
+                finally:
+                    self._check_guide_swap(src)
             except _SourceReplaced:
-                log.info("guide source %s was deleted or replaced during the build", sid)
+                log.info("guide source %s changed during the build", sid)
                 continue
             except (xmltv.GuideError, fetch.FetchError, sqlite3.Error, OSError) as exc:
                 if isinstance(exc, sqlite3.IntegrityError) and not self.db.one(
@@ -1138,6 +1166,8 @@ class Engine:
         # programmes inside the output window. A source that only lists the channel,
         # or only has stale / far-future programmes, falls through to the next one.
         usable: dict[tuple[int, str], dict] = {}
+        ambiguous: dict[int, set[str]] = {}
+        gaps: dict[str, list[str]] = {}
         if wanted and sources:
             ids = [s["id"] for s in sources]
             for row in self.db.query(
@@ -1146,7 +1176,23 @@ class Engine:
                 ids,
             ):
                 if row["epg_id_lc"] in wanted and _in_window(row, not_before, not_after):
-                    usable[(row["source_id"], row["epg_id_lc"])] = dict(row)
+                    sid, cid = row["source_id"], row["epg_id_lc"]
+                    usable[sid, cid] = dict(row)
+                    if (
+                        not_after is not None
+                        and row["first_start"] < not_before
+                        and row["last_stop"] > not_after
+                    ):
+                        ambiguous.setdefault(sid, set()).add(cid)
+        if not_after is not None:
+            for sid, ids in ambiguous.items():
+                missing = ids - xmltv.ids_in_window(
+                    self.fragment_path(sid), ids, not_before, not_after
+                )
+                if missing:
+                    gaps[str(sid)] = sorted(missing)
+                    for cid in missing:
+                        del usable[sid, cid]
         routes: dict[tuple[int, str], list[str]] = {}
         coverage: dict[str, dict] = {}
         for ch, cands, pinned in plan:
@@ -1187,8 +1233,10 @@ class Engine:
             "gz_size_bytes": stats.gz_size_bytes,
             "errors": errors,
         }
-        self.db.set_kv("epg_stats", result)
-        self.db.set_kv("epg_coverage", coverage)
+        with self.db.conn():
+            self.db.set_kv("epg_stats", result)
+            self.db.set_kv("epg_coverage", coverage)
+            self.db.set_kv("epg_gaps", gaps)
         return result
 
     def _epg_window(self) -> tuple[int, int | None]:
@@ -1251,6 +1299,7 @@ class Engine:
             return {}
         mappings = mappings or {}
         not_before, not_after = self._epg_window()
+        gaps = {sid: set(ids) for sid, ids in (self.db.get_kv("epg_gaps", {}) or {}).items()}
         rows = self.db.query(
             """SELECT e.source_id, e.epg_id, e.epg_id_lc, e.display_name, e.programmes, e.first_start,
                       e.last_stop, s.name AS source
@@ -1270,7 +1319,8 @@ class Engine:
                     "source": r["source"],
                     "epg_id": r["epg_id"],
                     "programmes": r["programmes"],
-                    "usable": _in_window(r, not_before, not_after),
+                    "usable": _in_window(r, not_before, not_after)
+                    and r["epg_id_lc"] not in gaps.get(str(r["source_id"]), ()),
                 }
                 for c in cands
                 for r in by_id.get(c, [])
@@ -1332,9 +1382,12 @@ class Engine:
 
     def request_epg(self, delay: float = 0, force_scan: bool = False) -> None:
         with self._cond:
-            at = time.time() + delay
+            now = time.time()
+            at = now + delay
             # Debounce: a later request pushes a pending delayed build further out.
-            if self._pending_epg_at is None or delay > 0 or at < self._pending_epg_at:
+            if self._pending_epg_at is None or (
+                self._pending_epg_at > now and (delay > 0 or at < self._pending_epg_at)
+            ):
                 self._pending_epg_at = at
             self._force_epg_scan |= force_scan
             self._cond.notify_all()
@@ -1439,6 +1492,14 @@ class Engine:
             self.job_lock.release()
 
     def _execute(self, refresh_ids: set[int], do_playlist: bool, refresh_metadata: bool) -> None:
+        try:
+            self._execute_stages(refresh_ids, do_playlist, refresh_metadata)
+        finally:
+            self._sweep_cache()
+
+    def _execute_stages(
+        self, refresh_ids: set[int], do_playlist: bool, refresh_metadata: bool
+    ) -> None:
         m3u_changed = xmltv_changed = False
         if refresh_ids:
             placeholders = ",".join("?" * len(refresh_ids))
@@ -1447,25 +1508,35 @@ class Engine:
                 list(refresh_ids),
             )
             for src in sources:
-                if src["kind"] != "m3u":
-                    continue
-                self.current_job = f"Refreshing {src['name']}"
-                m3u_changed |= self.refresh_m3u(src)
-            for src in sources:
-                if src["kind"] != "xmltv":
-                    continue
+                sid = src["id"]
                 self.current_job = f"Refreshing {src['name']}"
                 try:
-                    xmltv_changed |= self.refresh_xmltv(src)
-                finally:
-                    self._cleanup_tmp(src["id"])
+                    if src["kind"] == "m3u":
+                        m3u_changed |= self.refresh_m3u(src)
+                    else:
+                        try:
+                            xmltv_changed |= self.refresh_xmltv(src)
+                        finally:
+                            self._cleanup_tmp(sid)
+                except Exception as exc:
+                    log.exception("source %s refresh failed", sid)
+                    try:
+                        self._mark(src, last_attempt=time.time(), last_error=str(exc))
+                    except Exception:
+                        log.exception("could not save refresh error for source %s", sid)
         if m3u_changed or refresh_metadata:
             self.current_job = "Refreshing language metadata"
-            self.refresh_languages()
+            try:
+                self.refresh_languages()
+            except Exception:
+                log.exception("language metadata refresh failed")
             do_playlist = True
         if do_playlist or m3u_changed:
             self.current_job = "Building playlist"
-            self.build_playlist()
+            try:
+                self.build_playlist()
+            except Exception:
+                log.exception("playlist build failed")
         with self._cond:
             epg_due = self._pending_epg_at is not None and self._pending_epg_at <= time.time()
             force = self._force_epg_scan
@@ -1474,8 +1545,10 @@ class Engine:
                 self._force_epg_scan = False
         if epg_due or m3u_changed or xmltv_changed:
             self.current_job = "Building guide"
-            self.build_epg(force_scan=force)
-        self._sweep_cache()
+            try:
+                self.build_epg(force_scan=force)
+            except Exception:
+                log.exception("guide build failed")
 
     def _sweep_cache(self) -> None:
         """Remove cache files of sources deleted while a job was running."""
@@ -1613,7 +1686,10 @@ def parse_feed_languages(read: Callable[[int], str], wanted: set[str]) -> dict[s
         if not isinstance(obj, dict):
             continue
         channel = str(obj.get("channel") or "")
-        langs = [str(lang) for lang in obj.get("languages") or [] if lang]
+        languages = obj.get("languages")
+        if not isinstance(languages, list):
+            continue
+        langs = [lang for lang in languages if isinstance(lang, str) and lang]
         if not channel or not langs:
             continue
         feed_key = f"{channel}@{obj.get('id', '')}".lower()

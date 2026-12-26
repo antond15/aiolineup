@@ -49,7 +49,14 @@ _SECTIONS = {
 }
 _BOOL_COLUMNS = {"enabled"}
 # Derived data a backup never holds and an import clears (the next refresh rebuilds it).
-_DERIVED_KV = ("playlist_stats", "epg_stats", "epg_coverage", "schedule_scanned", "metadata_state")
+_DERIVED_KV = (
+    "playlist_stats",
+    "epg_stats",
+    "epg_coverage",
+    "epg_gaps",
+    "schedule_scanned",
+    "metadata_state",
+)
 _USER_TABLES = ("selections", "category_overrides", "channel_edits", "stream_prefs", "epg_mappings")
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 _MAX_INT = 2**63 - 1  # what SQLite stores

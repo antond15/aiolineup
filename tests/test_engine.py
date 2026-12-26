@@ -1,3 +1,4 @@
+import functools
 import io
 import json
 import sqlite3
@@ -1404,6 +1405,221 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(self.db.query("SELECT * FROM epg_channels WHERE source_id = 3"), rows)
             self.assertEqual(self.epg()[1], [("NBATV.us@SD", "G")])  # last good programmes stay
 
+    def test_refresh_discards_download_from_previous_url(self):
+        self.add_guide(3, "https://g/3.xml.gz", 10, guide({"NBATV.us": [(xt(1), xt(2), "G")]}))
+        self.refresh(1, 3)
+        for sid, refresh, table in (
+            (1, self.engine.refresh_m3u, "streams"),
+            (3, self.engine.refresh_xmltv, "epg_channels"),
+        ):
+            with self.subTest(sid=sid):
+                src = self.db.one("SELECT * FROM sources WHERE id = ?", (sid,))
+                previous = self.db.query(f"SELECT * FROM {table} WHERE source_id = ?", (sid,))
+                self.up.content[src["url"]] = (
+                    PLAYLIST_B.encode() if sid == 1 else guide({"Another": []}).encode()
+                )
+
+                def edit_then_return(url, dest, sid=sid, **kw):
+                    result = self.up.download_to_file(url, dest, **kw)
+                    with self.db.conn() as c:
+                        c.execute(
+                            "UPDATE sources SET url = ?, etag = NULL, last_modified = NULL WHERE id = ?",
+                            ("https://new/guide-or-playlist", sid),
+                        )
+                    return result
+
+                with mock.patch.object(fetch, "download_to_file", edit_then_return):
+                    self.assertFalse(refresh(src))
+                self.assertEqual(
+                    self.db.query(f"SELECT * FROM {table} WHERE source_id = ?", (sid,)), previous
+                )
+                row = self.db.one("SELECT * FROM sources WHERE id = ?", (sid,))
+                self.assertIsNone(row["etag"])
+                self.assertEqual(row["last_attempt"], src["last_attempt"])
+
+    def test_stale_refresh_cannot_mark_source_status(self):
+        self.add_guide(3, "https://g/3.xml.gz", 10, guide({"NBATV.us": []}))
+        for sid, refresh in ((1, self.engine.refresh_m3u), (3, self.engine.refresh_xmltv)):
+            for replaced in (False, True):
+                for exc in (fetch.NotModified(), fetch.FetchError("old error")):
+                    with self.subTest(sid=sid, replaced=replaced, exc=type(exc)):
+                        src = self.db.one("SELECT * FROM sources WHERE id = ?", (sid,))
+
+                        def edit_then_raise(*args, src=src, replaced=replaced, exc=exc, **kwargs):
+                            with self.db.conn() as c:
+                                c.execute(
+                                    "UPDATE sources SET created_at = ?, url = ?, "
+                                    "last_attempt = 1, last_success = 2, last_error = 'current' WHERE id = ?",
+                                    (
+                                        src["created_at"] + replaced,
+                                        src["url"] if replaced else src["url"] + "/changed",
+                                        src["id"],
+                                    ),
+                                )
+                            raise exc
+
+                        with mock.patch.object(fetch, "download_to_file", edit_then_raise):
+                            refresh(src)
+                        row = self.db.one(
+                            "SELECT last_attempt, last_success, last_error FROM sources WHERE id = ?",
+                            (sid,),
+                        )
+                        self.assertEqual(tuple(row), (1, 2, "current"))
+
+    def test_guide_swaps_remove_files_if_the_source_id_was_reused(self):
+        real_replace = engine_mod.os.replace
+        for sid, (build, fail) in enumerate(((False, False), (False, True), (True, False)), 3):
+            with self.subTest(build=build, fail=fail):
+                self.add_guide(sid, f"https://g/{sid}.xml.gz", 10, guide({"NBATV.us": []}))
+                self.refresh(sid)
+                raw = self.engine.raw_path(sid)
+                fragment = self.engine.fragment_path(sid)
+                src = {**self.db.one("SELECT * FROM sources WHERE id = ?", (sid,)), "etag": None}
+
+                def reuse_id_then_swap(
+                    a, b, raw=raw, fragment=fragment, src=src, build=build, fail=fail
+                ):
+                    if b == (fragment if build else raw):
+                        sid = src["id"]
+                        with self.db.conn() as c:
+                            c.execute("DELETE FROM sources WHERE id = ?", (sid,))
+                            c.execute(
+                                "INSERT INTO sources (id, kind, name, url, created_at)"
+                                " VALUES (?, 'xmltv', 'New', ?, ?)",
+                                (sid, src["url"], src["created_at"] + 1),
+                            )
+                        raw.unlink(missing_ok=True)
+                        fragment.unlink(missing_ok=True)
+                    real_replace(a, b)
+                    if fail and b == fragment:
+                        raise OSError("second swap failed")
+
+                with mock.patch.object(engine_mod.os, "replace", reuse_id_then_swap):
+                    if build:
+                        self.engine.build_epg(force_scan=True)
+                    else:
+                        self.assertFalse(self.engine.refresh_xmltv(src))
+                self.assertFalse(raw.exists())
+                self.assertFalse(fragment.exists())
+
+    def test_guide_window_gap_falls_back_and_is_reported_in_diagnostics(self):
+        self.refresh(2)
+        key = "id:nbatv.us@sd"
+        self.engine.set_selection([key], [])
+        self.add_guide(
+            3,
+            "https://g/3.xml.gz",
+            10,
+            guide({"NBATV.us": [(xt(-72), xt(-71), "Old"), (xt(240), xt(241), "Future")]}),
+        )
+        self.add_guide(
+            4, "https://g/4.xml.gz", 20, guide({"NBATV.us": [(xt(1), xt(2), "In window")]})
+        )
+        self.refresh(3, 4)
+        self.assertEqual(self.epg()[1], [("NBATV.us@SD", "In window")])
+        found = self.engine.diagnose([self.engine.catalog()[key]])[key]["found"]
+        self.assertEqual([entry["usable"] for entry in found], [False, True])
+        self.up.content["https://g/3.xml.gz"] = guide(
+            {
+                "NBATV.us": [
+                    (xt(-72), xt(-71), "Old"),
+                    (xt(2), xt(3), "Preferred"),
+                    (xt(240), xt(241), "Future"),
+                ]
+            }
+        ).encode()
+        self.refresh(3)
+        self.assertEqual(self.epg()[1], [("NBATV.us@SD", "Preferred")])
+        found = self.engine.diagnose([self.engine.catalog()[key]])[key]["found"]
+        self.assertEqual([entry["usable"] for entry in found], [True, True])
+
+    def test_job_continues_after_each_stage_fails_and_sweeps_cache(self):
+        self.add_guide(3, "https://g/3.xml.gz", 10, guide({"NBATV.us": []}))
+        stages = (
+            "refresh_m3u",
+            "refresh_xmltv",
+            "refresh_languages",
+            "build_playlist",
+            "build_epg",
+        )
+        for failed in stages:
+            with self.subTest(failed=failed):
+                cache = self.engine.raw_path(999)
+                cache.touch()
+                calls = []
+
+                def run_stage(stage, *args, calls=calls, failed=failed, **kwargs):
+                    calls.append(stage)
+                    if stage == failed and (stage != "refresh_m3u" or args[0]["id"] == 1):
+                        raise RuntimeError("stage failed")
+                    return True
+
+                with (
+                    self.assertLogs(engine_mod.log, level="ERROR"),
+                    mock.patch.multiple(
+                        self.engine,
+                        **{
+                            stage: mock.Mock(side_effect=functools.partial(run_stage, stage))
+                            for stage in stages
+                        },
+                    ),
+                ):
+                    self.engine._execute({1, 2, 3}, True, True)
+                self.assertEqual(calls, ["refresh_m3u", *stages])
+                self.assertFalse(cache.exists())
+                if failed in stages[:2]:
+                    sid = 1 if failed == "refresh_m3u" else 3
+                    self.assertEqual(
+                        self.db.one("SELECT last_error FROM sources WHERE id = ?", (sid,))[0],
+                        "stage failed",
+                    )
+
+    def test_guide_download_oserror_is_reported(self):
+        self.add_guide(3, "https://g/3.xml.gz", 10, guide({"NBATV.us": []}))
+        src = self.db.one("SELECT * FROM sources WHERE id = 3")
+        self.up.content[src["url"]] = OSError("disk full")
+        self.assertFalse(self.engine.refresh_xmltv(src))
+        self.assertEqual(self.db.one("SELECT last_error FROM sources WHERE id = 3")[0], "disk full")
+
+    def test_delayed_guide_request_preserves_due_deadline(self):
+        with mock.patch.object(engine_mod.time, "time", return_value=100) as now:
+            self.engine.request_epg(delay=5)
+            now.return_value = 101
+            self.engine.request_epg(delay=5)
+            self.assertEqual(self.engine._pending_epg_at, 106)
+            now.return_value = 106
+            self.engine.request_epg(delay=5, force_scan=True)
+            self.assertEqual(self.engine._pending_epg_at, 106)
+            self.assertTrue(self.engine._force_epg_scan)
+
+    def test_metadata_304_only_clears_the_current_error(self):
+        state = {"error": "HTTP 500", "etag": '"old"', "attempt": 10}
+        current = {"error": "HTTP 503", "etag": '"new"', "attempt": 20}
+        self.db.set_kv("settings", {"enrich_languages": True})
+        for latest in (current, {}):
+            with self.subTest(latest=latest):
+                self.db.set_kv("metadata_state", state)
+
+                def respond(*args, latest=latest, **kwargs):
+                    self.db.set_kv("metadata_state", latest)
+                    raise fetch.NotModified
+
+                with mock.patch.object(fetch, "download_to_file", respond):
+                    self.engine.refresh_languages()
+                self.assertEqual(
+                    self.db.get_kv("metadata_state"), {**current, "error": None} if latest else {}
+                )
+
+    def test_playlist_304_preserves_only_the_skipped_entries_warning(self):
+        self.refresh(1)
+        for message in ("Skipped 2 malformed entries.", "HTTP 500"):
+            with self.subTest(message=message):
+                with self.db.conn() as c:
+                    c.execute("UPDATE sources SET last_error = ? WHERE id = 1", (message,))
+                self.refresh(1)
+                row = self.db.one("SELECT last_error FROM sources WHERE id = 1")
+                self.assertEqual(row[0], message if message.startswith("Skipped ") else None)
+
     def test_metadata_error_is_raw_and_cleared_when_disabled(self):
         self.db.set_kv("settings", {"enrich_languages": True})
         self.refresh()
@@ -1544,6 +1760,25 @@ class ExportedIdTests(unittest.TestCase):
 
 
 class FeedLanguageTests(unittest.TestCase):
+    def test_languages_must_be_a_list_of_strings(self):
+        for invalid in ("eng", {"eng": True}, 123):
+            with self.subTest(invalid=invalid):
+                stream = io.StringIO(
+                    json.dumps(
+                        [
+                            {"channel": "Bad", "id": "SD", "languages": invalid},
+                            {
+                                "channel": "Good",
+                                "id": "SD",
+                                "languages": [123, "eng", None, "", {}],
+                            },
+                        ]
+                    )
+                )
+                self.assertEqual(
+                    parse_feed_languages(stream.read, {"bad@sd", "good@sd"}), {"good@sd": ["eng"]}
+                )
+
     def test_incremental_parse(self):
         feeds = [
             {"channel": "RedBullTV.at", "id": "SD", "is_main": True, "languages": ["eng"]},

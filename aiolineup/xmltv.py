@@ -29,6 +29,7 @@ import time
 import unicodedata
 import xml.etree.ElementTree as ET
 import zlib
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -135,9 +136,9 @@ def scan(
     if now is None:
         now = int(time.time())
     horizon = now + SCHEDULE_HOURS * 3600
-    fh, reader = open_maybe_gzip(raw_path, max_decompressed)
-    sched = None
+    fh = sched = None
     try:
+        fh, reader = open_maybe_gzip(raw_path, max_decompressed)
         if schedule_path is not None:
             sched = open(schedule_path, "w", encoding="utf-8", newline="\n")
         with open(fragment_path, "w", encoding="utf-8") as out:
@@ -153,16 +154,15 @@ def scan(
                         entry = index[lc] = IndexEntry(display_id(cid))
                     entry.programmes += 1
                     start = parse_time(elem.get("start"))
-                    stop = None
                     if start is not None:
-                        stop = parse_time(elem.get("stop")) or start
+                        stop = _programme_stop(elem, start)
                         # The span of every id, wanted or not, so a diagnosis can tell "no
                         # programmes now" from "not in the guide".
                         if entry.first_start is None or start < entry.first_start:
                             entry.first_start = start
                         if entry.last_stop is None or stop > entry.last_stop:
                             entry.last_stop = stop
-                        if sched is not None and start < horizon and stop > now:
+                        if sched is not None and start < horizon and stop > max(now, start):
                             # Cut before collapsing whitespace so a huge title stays cheap.
                             title = " ".join((elem.findtext("title") or "")[:400].split())
                             sched.write(json.dumps([lc, start, stop, title[:200]]) + "\n")
@@ -181,7 +181,8 @@ def scan(
     except (OSError, EOFError, gzip.BadGzipFile, zlib.error) as exc:
         raise GuideError(f"Could not read guide: {exc}") from None
     finally:
-        fh.close()
+        if fh is not None:
+            fh.close()
         if sched is not None:
             sched.close()
     result.decompressed_bytes = reader.count
@@ -214,6 +215,40 @@ def parse_time(value: str | None) -> int | None:
         offset = int(tz[1:3]) * 3600 + int(tz[3:5]) * 60
         ts -= offset if tz[0] == "+" else -offset
     return ts
+
+
+def _programme_stop(elem: ET.Element, start: int) -> int:
+    stop = parse_time(elem.get("stop"))
+    return start if stop is None else max(start, stop)
+
+
+def _programme_in_window(
+    elem: ET.Element, start: int, not_before: int | None, not_after: int | None
+) -> bool:
+    return (not_before is None or _programme_stop(elem, start) >= not_before) and (
+        not_after is None or start <= not_after
+    )
+
+
+def ids_in_window(path: Path, ids: set[str], not_before: int, not_after: int) -> set[str]:
+    """Find which candidate ids have at least one programme in a filtered fragment."""
+    found: set[str] = set()
+    try:
+        with path.open("rb") as fh:
+            for elem in _iter_top_level(fh):
+                if elem.tag != "programme":
+                    continue
+                cid = norm_id(elem.get("channel") or "")
+                if cid not in ids or cid in found:
+                    continue
+                start = parse_time(elem.get("start"))
+                if start is not None and _programme_in_window(elem, start, not_before, not_after):
+                    found.add(cid)
+                    if len(found) == len(ids):
+                        break
+    except FileNotFoundError:
+        pass
+    return found
 
 
 # JavaScript's \s (what AIOStreams' nameKey uses) differs from Python's: it has U+FEFF and
@@ -266,6 +301,7 @@ def assemble(
     stats = AssembleStats()
     tmp_xml = out_xml.with_name(out_xml.name + ".tmp")
     tmp_gz = out_gz.with_name(out_gz.name + ".tmp")
+    previous_xml = out_xml.with_name(out_xml.name + ".previous")
     seen: set[tuple[str, str]] = set()
     try:
         with open(tmp_xml, "w", encoding="utf-8") as out:
@@ -312,13 +348,9 @@ def assemble(
                             continue
                         start = elem.get("start") or ""
                         start_ts = parse_time(start)
-                        stop_ts = parse_time(elem.get("stop"))
                         if start_ts is None:
                             continue
-                        if not_before is not None and (stop_ts or start_ts) < not_before:
-                            stats.outside_window += 1
-                            continue
-                        if not_after is not None and start_ts > not_after:
+                        if not _programme_in_window(elem, start_ts, not_before, not_after):
                             stats.outside_window += 1
                             continue
                         elem.tail = "\n"
@@ -337,9 +369,27 @@ def assemble(
             shutil.copyfileobj(src, dst, 256 * 1024)
         stats.size_bytes = tmp_xml.stat().st_size
         stats.gz_size_bytes = tmp_gz.stat().st_size
+        previous_xml.unlink(missing_ok=True)
+        had_xml = False
+        try:
+            os.link(out_xml, previous_xml)
+            had_xml = True
+        except FileNotFoundError:
+            pass
         os.replace(tmp_xml, out_xml)
-        os.replace(tmp_gz, out_gz)
+        try:
+            os.replace(tmp_gz, out_gz)
+        except OSError:
+            try:
+                if had_xml:
+                    os.replace(previous_xml, out_xml)
+                else:
+                    out_xml.unlink()
+            except OSError:
+                with suppress(OSError):
+                    out_gz.unlink(missing_ok=True)
+            raise
     finally:
-        for p in (tmp_xml, tmp_gz):
+        for p in (tmp_xml, tmp_gz, previous_xml):
             p.unlink(missing_ok=True)
     return stats

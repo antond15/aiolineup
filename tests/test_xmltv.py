@@ -5,6 +5,7 @@ import time
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest import mock
 
 from aiolineup import fetch, xmltv
 from tests.helpers import guide, write_gz
@@ -80,6 +81,26 @@ class ScanTests(unittest.TestCase):
                 self.assertEqual(entry.first_start, calendar.timegm((2026, 1, 1, 10, 0, 0)), cid)
                 self.assertEqual(entry.last_stop, calendar.timegm((2026, 1, 1, 11, 0, 0)), cid)
 
+    def test_scan_wraps_input_open_errors(self):
+        with self.assertRaisesRegex(xmltv.GuideError, "Could not read guide"):
+            xmltv.scan(self.dir / "missing.xml", set(), self.dir / "f.xml", 10 * MiB)
+
+    def test_scan_normalizes_reversed_times_and_skips_nonpositive_schedule_rows(self):
+        now = calendar.timegm((2026, 1, 1, 12, 0, 0))
+        raw = self.dir / "g.xml"
+        raw.write_text(
+            guide(
+                {
+                    "A": [(ts("20260101140000"), ts("20260101130000"), "Reversed")],
+                    "B": [(ts("20260101150000"), ts("20260101150000"), "Zero duration")],
+                }
+            )
+        )
+        sched = self.dir / "s.jsonl"
+        result = xmltv.scan(raw, set(), self.dir / "f.xml", 10 * MiB, schedule_path=sched, now=now)
+        self.assertEqual(sched.read_text(), "")
+        self.assertEqual(result.index["a"].last_stop, now + 7200)
+
     def test_invalid_documents(self):
         cases = {
             "html": "<html><body>not found</body></html>",
@@ -152,6 +173,54 @@ class AssembleTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_failed_gzip_swap_restores_plain_guide_and_cleans_up(self):
+        out_xml, out_gz = self.dir / "guide.xml", self.dir / "guide.xml.gz"
+        replace = xmltv.os.replace
+        for existing, restore_fails in ((True, False), (False, False), (True, True)):
+            with self.subTest(existing=existing, restore_fails=restore_fails):
+                if existing:
+                    out_xml.write_bytes(b"old XML")
+                    out_gz.write_bytes(b"old gzip")
+                else:
+                    out_xml.unlink(missing_ok=True)
+                    out_gz.unlink(missing_ok=True)
+
+                def fail_replace(a, b, restore_fails=restore_fails):
+                    if b == out_gz:
+                        raise OSError("gzip swap failed")
+                    if restore_fails and out_xml.exists() and out_xml.read_bytes() != b"old XML":
+                        raise OSError("restore failed")
+                    replace(a, b)
+
+                with (
+                    mock.patch.object(xmltv.os, "replace", fail_replace),
+                    self.assertRaisesRegex(OSError, "gzip swap failed"),
+                ):
+                    xmltv.assemble([], {}, [], out_xml, out_gz, not_before=None, not_after=None)
+                if existing and not restore_fails:
+                    self.assertEqual(out_xml.read_bytes(), b"old XML")
+                    self.assertEqual(out_gz.read_bytes(), b"old gzip")
+                elif not existing:
+                    self.assertFalse(out_xml.exists())
+                self.assertEqual(
+                    set(self.dir.iterdir()),
+                    ({out_xml, out_gz} if not restore_fails else {out_xml}) if existing else set(),
+                )
+
+    def test_assembly_accepts_reversed_times_using_start_as_stop(self):
+        raw = self.dir / "g.xml"
+        raw.write_text(guide({"A": [(ts("20260101140000"), ts("20260101120000"), "Show")]}))
+        stats = xmltv.assemble(
+            [(1, raw)],
+            {(1, "a"): ["out"]},
+            [xmltv.OutputChannel("out", "A")],
+            self.dir / "out.xml",
+            self.dir / "out.xml.gz",
+            not_before=calendar.timegm((2026, 1, 1, 13, 0, 0)),
+            not_after=None,
+        )
+        self.assertEqual(stats.programmes, 1)
 
     def test_routes_rename_dedupe_and_window(self):
         frag1 = self.dir / "1.xml"
