@@ -1108,7 +1108,7 @@ class WebApiTests(WebCase):
             f"GET /health HTTP/1.1\r\nContent-Length: {len(smuggled)}\r\n", smuggled + last
         )
         self.assertEqual(data.count(b"HTTP/1.1 200"), 2, data)
-        # A chunked body is never read, so the connection ends with the reply.
+        # A chunked body is never read: JSON calls are refused, and the connection always ends.
         cookie = self.login()
         for extra in ("", "Content-Length: 2\r\n"):
             with self.subTest(extra):
@@ -1118,8 +1118,12 @@ class WebApiTests(WebCase):
                     f"Transfer-Encoding: chunked\r\n{extra}",
                     "{}" + smuggled,
                 )
+                self.assertTrue(data.startswith(b"HTTP/1.1 411 "), data)
                 self.assertEqual(data.count(b"HTTP/1.1 "), 1, data)
                 self.assertIn(b"Connection: close", data)
+        data = replies("GET /health HTTP/1.1\r\nTransfer-Encoding: chunked\r\n", "0\r\n\r\n")
+        self.assertTrue(data.startswith(b"HTTP/1.1 200 "), data)
+        self.assertEqual(data.count(b"HTTP/1.1 "), 1, data)
         # Without one clear body length nothing is read and nothing after it runs.
         for framing in (
             "Content-Length: 0\r\nContent-Length: 35\r\n",
@@ -1128,7 +1132,10 @@ class WebApiTests(WebCase):
             "Content-Length: +0\r\n",
             "Content-Length: -1\r\n",
             "Content-Length:\r\n",
+            "Content-Length: 0\x1c\r\n",
             "Content-Length : 35\r\n",  # the parser stops at this line and drops the rest
+            " Content-Length: 35\r\n",  # dropped as a continuation of nothing
+            "X-A: b\r\n Content-Length: 35\r\n",  # folded into the header above it
         ):
             for head in ("GET /health HTTP/1.1\r\n", "POST /api/login HTTP/1.1\r\n"):
                 with self.subTest(framing=framing, head=head):

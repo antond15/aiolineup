@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from email.errors import MissingHeaderBodySeparatorDefect
+from email.errors import FirstHeaderLineIsContinuationDefect, MissingHeaderBodySeparatorDefect
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -232,11 +232,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body_length(self) -> int | None:
         """The body length the headers give (0 without one), or None when they are ambiguous:
-        repeated or odd lengths, or a malformed line, after which the parser drops the rest."""
-        if any(isinstance(d, MissingHeaderBodySeparatorDefect) for d in self.headers.defects):
+        repeated or odd lengths, or lines the parser drops or folds into another header."""
+        dropped = (FirstHeaderLineIsContinuationDefect, MissingHeaderBodySeparatorDefect)
+        if any(isinstance(d, dropped) for d in self.headers.defects):
+            return None
+        if any("\n" in value for value in self.headers.values()):
             return None
         values = self.headers.get_all("Content-Length", ["0"])
-        if len(values) > 1 or not re.fullmatch(r"[0-9]{1,18}", values[0].strip()):
+        if len(values) > 1 or not re.fullmatch(r"[0-9]{1,18}[ \t]*", values[0]):
             return None
         return int(values[0])
 
@@ -258,6 +261,8 @@ class Handler(BaseHTTPRequestHandler):
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if ctype != "application/json":
             raise HTTPError(415, "Expected application/json.")
+        if "Transfer-Encoding" in self.headers:
+            raise HTTPError(411, "Send the body with a Content-Length.")
         length = self._body_length() or 0  # _dispatch refused an ambiguous one
         if length > limit:
             raise HTTPError(413, "Request body too large.")
