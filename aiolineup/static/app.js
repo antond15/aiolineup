@@ -591,7 +591,7 @@ views.sources = async (main, targetId) => {
         icon(formOpen ? "x" : "plus"), h("span", { text: formOpen ? "Close" : "Add source" }))),
       formOpen ? form : null,
       ...section("m3u", "M3U playlists", "Channels from all enabled playlists are merged. Lower priority numbers come first when ordering stream alternatives."),
-      ...section("xmltv", "XMLTV guides", "Guides may be plain or .gz. Each selected channel takes its programmes from the first guide (lowest priority number) that has data for it."),
+      ...section("xmltv", "XMLTV guides", "Guides may be plain or .gz. Each selected channel takes its programmes from the first guide (lowest priority number) that has data for it; a guide you picked by hand goes first."),
     );
     if (targetId && !scrolled) {
       const t = main.querySelector(`[data-source-id="${targetId}"]`);
