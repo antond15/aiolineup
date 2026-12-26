@@ -354,11 +354,13 @@ class EngineTests(unittest.TestCase):
                     self.engine._thread.join(5)
 
     def test_start_does_not_swallow_an_interrupt(self):
-        with (
-            mock.patch.object(self.engine, "build_playlist", side_effect=KeyboardInterrupt),
-            self.assertRaises(KeyboardInterrupt),
-        ):
-            self.engine.start()
+        for stop in (KeyboardInterrupt, SystemExit):
+            with (
+                self.subTest(stop.__name__),
+                mock.patch.object(self.engine, "build_playlist", side_effect=stop),
+                self.assertRaises(stop),
+            ):
+                self.engine.start()
 
     def test_clashing_selections_get_one_id_in_playlist_and_guide(self):
         self.up.content["https://a/a.m3u"] = (
