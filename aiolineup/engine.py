@@ -287,7 +287,9 @@ class Engine:
             r["tvg_id_lc"]: json.loads(r["languages"])
             for r in self.db.query("SELECT * FROM meta_languages")
         }
-        rows = self.db.query(
+        # Read one row at a time: playlists can repeat entries, so all rows together may not
+        # fit in memory.
+        rows = self.db.conn().execute(
             """SELECT s.source_id, s.channel_key, s.title, s.url, s.attrs, s.directives
                FROM streams s JOIN sources src ON src.id = s.source_id
                WHERE src.enabled = 1 AND src.kind = 'm3u'
@@ -507,7 +509,7 @@ class Engine:
     def channel_streams(self, key: str, prefs: dict[str, tuple[int, bool]] | None = None):
         """A channel's distinct streams from enabled playlists in feed order, switched-off ones
         included: [(signature, row, on)]. `prefs` replaces the saved choices."""
-        rows = self.db.query(
+        rows = self.db.conn().execute(  # one at a time: a playlist can repeat an entry
             """SELECT s.title, s.url, s.duration, s.attrs, s.directives, src.name AS source
                FROM streams s JOIN sources src ON src.id = s.source_id
                WHERE src.enabled = 1 AND src.kind = 'm3u' AND s.channel_key = ?
@@ -1027,24 +1029,10 @@ class Engine:
         streams = 0
         written: set[str] = set()
         tmp = self.playlist_path.with_name("playlist.m3u.tmp")
-        by_key: dict[str, list] = {}
-        if selected:
-            keys = [ch.key for ch in selected]
-            for i in range(0, len(keys), 500):
-                chunk = keys[i : i + 500]
-                rows = self.db.query(
-                    f"""SELECT s.channel_key, s.title, s.url, s.duration, s.attrs, s.directives
-                        FROM streams s JOIN sources src ON src.id = s.source_id
-                        WHERE src.enabled = 1 AND s.channel_key IN ({",".join("?" * len(chunk))})
-                        ORDER BY src.priority, src.id, s.pos""",
-                    chunk,
-                )
-                for row in rows:
-                    by_key.setdefault(row["channel_key"], []).append(row)
         with open(tmp, "w", encoding="utf-8", newline="\n") as out:
             out.write(header + "\n")
             for ch in selected:
-                for _, row, on in order_streams(by_key.get(ch.key, []), prefs.get(ch.key, {})):
+                for _, row, on in self.channel_streams(ch.key, prefs.get(ch.key, {})):
                     if not on:
                         continue
                     directives = json.loads(row["directives"])

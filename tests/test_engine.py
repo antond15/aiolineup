@@ -3,6 +3,7 @@ import io
 import json
 import sqlite3
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -276,6 +277,36 @@ class EngineTests(unittest.TestCase):
         epg.assert_not_called()
         rp.assert_called_once_with()
         re_.assert_called_once_with()
+
+    def test_repeated_entries_do_not_pile_up_in_memory(self):
+        url = "http://host/" + "x" * 500
+        with self.db.conn() as c:
+            c.execute("DELETE FROM sources")
+            # Source 5 has the lower priority number, so its copy (and its logo) comes first.
+            for sid, priority in ((4, 20), (5, 10)):
+                c.execute(
+                    "INSERT INTO sources (id, kind, name, url, priority, created_at)"
+                    " VALUES (?, 'm3u', ?, 'https://p/', ?, 0)",
+                    (sid, f"P{sid}", priority),
+                )
+                attrs = json.dumps({"tvg-id": "a.us", "tvg-logo": f"https://logo/{sid}"})
+                c.executemany(
+                    "INSERT INTO streams VALUES (?, ?, 'id:a.us', 'A', ?, '-1', ?, '[]')",
+                    ((sid, pos, url, attrs) for pos in range(6000)),
+                )
+            c.execute("INSERT INTO selections VALUES ('id:a.us', 'A', 0, 1)")
+        self.engine.invalidate_catalog()
+        tracemalloc.start()
+        try:
+            self.engine.build_playlist()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        (entry,) = self.playlist()
+        self.assertEqual((entry.url, entry.attr("tvg-logo")), (url, "https://logo/5"))
+        self.assertEqual(self.engine.catalog()["id:a.us"].sources, [5, 4])
+        # All 12,000 rows together are over 8 MiB; one at a time they need well under 1.
+        self.assertLess(peak, 2 * 1024 * 1024, f"peak {peak / 2**20:.1f} MiB")
 
     def test_start_builds_the_guide_when_only_the_gzip_is_missing(self):
         self.engine.playlist_path.write_text("#EXTM3U\n")
@@ -1761,7 +1792,6 @@ class StreamingMemoryTests(unittest.TestCase):
     def test_m3u_refresh_streams_in_flat_memory(self):
         # A ~20 MiB playlist (long logo URLs keep the entry count down) must not be held
         # in memory: download, decode, parse and insert all stream.
-        import tracemalloc
 
         logo = "https://img.example.org/" + "x" * 3900
         lines = ["#EXTM3U"]
