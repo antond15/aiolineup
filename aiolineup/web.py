@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__, backup, m3u, rules, xmltv
 from .config import Config, _persistent_secret
-from .engine import MAX_CATEGORIES, MAX_NUMBER, Busy, Engine, feed_warnings
+from .engine import MAX_NUMBER, Busy, Engine, feed_warnings
 
 log = logging.getLogger("aiolineup.http")
 
@@ -203,16 +203,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # never log feed tokens or query strings
         log.info("%s %s", self.address_string(), self._redact(fmt % args))
 
-    def _base_headers(self, status: int, ctype: str, length: int | None, extra: dict | None = None):
+    def _base_headers(self, status: int, ctype: str, length: int | None, extra: dict):
         if self._must_close(status):
-            extra = {**(extra or {}), "Connection": "close"}
+            extra = {**extra, "Connection": "close"}
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         if length is not None:
             self.send_header("Content-Length", str(length))
         for k, v in SECURITY_HEADERS.items():
             self.send_header(k, v)
-        for k, v in (extra or {}).items():
+        for k, v in extra.items():
             self.send_header(k, v)
         self.end_headers()
 
@@ -503,7 +503,7 @@ class Handler(BaseHTTPRequestHandler):
         sources = [
             dict(r)
             for r in self.app.db.query(
-                "SELECT id, kind, name, enabled, last_success, last_error, last_attempt, item_count FROM sources ORDER BY kind, priority, id"
+                "SELECT id, kind, name, enabled, last_success, last_error, last_attempt FROM sources ORDER BY kind, priority, id"
             )
         ]
         playlist = self.app.db.get_kv("playlist_stats", {}) or {}
@@ -514,15 +514,19 @@ class Handler(BaseHTTPRequestHandler):
                 "selected": len(selected),
                 "selected_available": sum(1 for k in selected if k in catalog),
                 "sources": sources,
-                "playlist": playlist,
-                "epg": epg,
+                "playlist": {
+                    k: v for k, v in playlist.items() if k not in ("built_at", "channels")
+                },
+                "epg": {
+                    k: v
+                    for k, v in epg.items()
+                    if k not in ("channels", "duplicates", "outside_window")
+                },
                 "feed_warnings": feed_warnings(playlist, epg),
                 "feeds": self.app.feed_urls(self.base_url()),
                 "job": engine.current_job,
-                "pending": engine.pending(),
-                "metadata": self.app.db.get_kv("metadata_state", {}) or {},
+                "metadata": {"error": (self.app.db.get_kv("metadata_state") or {}).get("error")},
                 "next_refresh": engine._next_scheduled(),
-                "version": __version__,
             }
         )
 
@@ -618,19 +622,14 @@ class Handler(BaseHTTPRequestHandler):
                         "key": c.key,
                         "number": selected.get(c.key),  # None while not selected
                         "name": c.feed_name,  # what the feeds call it
-                        "source_name": c.name,
-                        "name_edited": bool(c.own_name),
                         "tvg_id": c.tvg_id,
                         "logo": c.feed_logo,
                         "source_logo": c.logo,
-                        "logo_edited": bool(c.own_logo),
                         "categories": c.shown_categories,
                         "source_categories": c.categories,
-                        "feed_categories": c.feed_categories,
                         "category_edited": bool(c.own_categories),
                         "countries": c.countries,
                         "languages": c.languages,
-                        "sources": c.sources,
                         "streams": c.streams,
                         "selected": c.key in selected,
                         "epg": coverage.get(c.key),
@@ -783,10 +782,9 @@ class Handler(BaseHTTPRequestHandler):
             cats = stored["categories"]
             if ch is None:  # a refresh dropped the channel after the save
                 out["categories"] = cats or []
-                out["feed_categories"] = out["categories"][:MAX_CATEGORIES]
                 out["source_categories"] = []
             else:
-                out["categories"], out["feed_categories"] = ch.shown_categories, ch.feed_categories
+                out["categories"] = ch.shown_categories
                 out["source_categories"] = ch.categories
             out["category_edited"] = cats is not None
         self.send_json({"ok": True, **out})
@@ -814,7 +812,10 @@ class Handler(BaseHTTPRequestHandler):
     # ---------------- sources
 
     def api_sources(self):
-        rows = self.app.db.query("SELECT * FROM sources ORDER BY kind, priority, id")
+        rows = self.app.db.query(
+            "SELECT id, kind, name, url, enabled, priority, last_attempt, last_success, last_error,"
+            " item_count, size_bytes FROM sources ORDER BY kind, priority, id"
+        )
         pending = set(self.app.engine.pending()["refresh"])
         # Selected channels each enabled source feeds: a playlist that has a stream for
         # the channel, the one guide the last EPG build took its programmes from.
@@ -833,9 +834,6 @@ class Handler(BaseHTTPRequestHandler):
         out = []
         for r in rows:
             d = dict(r)
-            d.pop("etag", None)
-            d.pop("last_modified", None)
-            d.pop("fragment_key", None)
             d["pending"] = r["id"] in pending
             d["channels_used"] = used.get(r["id"], 0) if r["enabled"] else None
             out.append(d)
@@ -955,7 +953,6 @@ class Handler(BaseHTTPRequestHandler):
                     "tvg_id": ch.tvg_id if ch else "",
                     "out_id": export_ids.get(r["channel_key"], ch.out_id) if ch else "",
                     "available": ch is not None,
-                    "candidates": ch.candidates() if ch else [],
                     "mapping": mappings.get(r["channel_key"]),
                     "mapping_source": sources.get(mapping_sources.get(r["channel_key"])),
                     "coverage": {**cov, "source": sources.get(cov["source_id"], "?")}
@@ -969,15 +966,20 @@ class Handler(BaseHTTPRequestHandler):
             [r["coverage"] for r in rows if r["coverage"]]
             + [s for r in rows if r["diagnosis"] for s in r["diagnosis"]["suggestions"]]
         )
+        stats = self.app.db.get_kv("epg_stats", {}) or {}
         self.send_json(
             {
                 "channels": rows,
-                "stats": self.app.db.get_kv("epg_stats", {}) or {},
+                "stats": {
+                    k: v
+                    for k, v in stats.items()
+                    if k not in ("channels", "duplicates", "outside_window")
+                },
                 "has_sources": bool(sources),
                 "guide_sources": engine.guide_source_status(),
                 "feed_warnings": feed_warnings(
                     self.app.db.get_kv("playlist_stats", {}) or {},
-                    self.app.db.get_kv("epg_stats", {}) or {},
+                    stats,
                 ),
                 "job": engine.current_job,
                 "epg_pending": engine.epg_pending(),
@@ -1058,7 +1060,6 @@ class Handler(BaseHTTPRequestHandler):
                     "public_url": cfg.public_url,
                     "admin_user": cfg.admin_user,
                 },
-                "feeds": self.app.feed_urls(self.base_url()),
             }
         )
 

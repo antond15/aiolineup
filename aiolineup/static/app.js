@@ -1076,7 +1076,7 @@ views.channels = async (main) => {
         try { r = await api("PUT", "/channel/edit", body); }
         catch (e) { lock(ctrls, false); drawCats(); return fail(e); } // drawCats: a full field stays disabled
         Object.assign(det, { name: r.name, name_edited: r.name_edited, logo: r.logo, logo_edited: r.logo_edited });
-        if (r.categories && meta.get(c.key)) Object.assign(meta.get(c.key), { categories: r.categories, feed_categories: r.feed_categories, source_categories: r.source_categories, category_edited: r.category_edited });
+        if (r.categories && meta.get(c.key)) Object.assign(meta.get(c.key), { categories: r.categories, source_categories: r.source_categories, category_edited: r.category_edited });
         title.textContent = det.name || c.name;
         toast("Overrides saved");
         renderOverrides();

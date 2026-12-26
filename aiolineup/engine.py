@@ -790,10 +790,7 @@ class Engine:
             with self.db.conn():
                 if self._lookup_changed(settings):
                     return
-                self.db.set_kv(
-                    "metadata_state",
-                    {**state, "error": str(exc), "attempt": time.time()},
-                )
+                self.db.set_kv("metadata_state", {**state, "error": str(exc)})
             return
         finally:
             tmp.unlink(missing_ok=True)
@@ -813,8 +810,6 @@ class Engine:
                     "etag": result.etag,
                     "wanted_key": wanted_key,
                     "error": None,
-                    "success": time.time(),
-                    "entries": len(langs),
                 },
             )
         self.invalidate_catalog()
@@ -1256,19 +1251,11 @@ class Engine:
     # ============================================================ diagnostics
 
     def guide_source_status(self) -> list[dict]:
-        """Per XMLTV source: did it download and parse, and how much does it hold."""
-        counts = {
-            r["source_id"]: r
-            for r in self.db.query(
-                "SELECT source_id, count(*) AS channels, sum(programmes > 0) AS with_programmes"
-                " FROM epg_channels GROUP BY source_id"
-            )
-        }
+        """Per XMLTV source: did it download and parse."""
         out = []
         for src in self.db.query(
             "SELECT * FROM sources WHERE kind = 'xmltv' ORDER BY priority, id"
         ):
-            c = counts.get(src["id"])
             out.append(
                 {
                     "id": src["id"],
@@ -1277,8 +1264,6 @@ class Engine:
                     "cached": self.raw_path(src["id"]).exists(),
                     "last_success": src["last_success"],
                     "error": src["last_error"],
-                    "channels": c["channels"] if c else 0,
-                    "with_programmes": (c["with_programmes"] or 0) if c else 0,
                 }
             )
         return out
@@ -1324,7 +1309,6 @@ class Engine:
                 {
                     "source": r["source"],
                     "epg_id": r["epg_id"],
-                    "programmes": r["programmes"],
                     "usable": _in_window(r, not_before, not_after)
                     and r["epg_id_lc"] not in gaps.get(str(r["source_id"]), ()),
                 }
@@ -1623,7 +1607,7 @@ def _token_hits(a: frozenset[str], b: frozenset[str]) -> int:
     return sum(1 for x in a if x in b or any(abbrev(x, y) for y in b))
 
 
-def _suggest(ch: Channel, index: list, limit: int = 3) -> list[dict]:
+def _suggest(ch: Channel, index: list) -> list[dict]:
     countries = [c.lower() for c in ch.countries]
     mine = _name_tokens(ch.name, *countries)
     if not mine:
@@ -1637,7 +1621,7 @@ def _suggest(ch: Channel, index: list, limit: int = 3) -> list[dict]:
             scored.append((score, r))
     scored.sort(key=lambda x: -x[0])  # stable: keeps source priority order among equals
     out, seen = [], set()
-    for score, r in scored:
+    for _, r in scored:
         if r["epg_id_lc"] in seen:
             continue
         seen.add(r["epg_id_lc"])
@@ -1648,10 +1632,9 @@ def _suggest(ch: Channel, index: list, limit: int = 3) -> list[dict]:
                 "programmes": r["programmes"],
                 "source": r["source"],
                 "source_id": r["source_id"],
-                "score": round(score, 2),
             }
         )
-        if len(out) == limit:
+        if len(out) == 3:
             break
     return out
 

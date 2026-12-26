@@ -845,11 +845,9 @@ class EngineTests(unittest.TestCase):
             _token_hits(_name_tokens("National Geographic Wild"), _name_tokens("NAT. GEO. WILD")), 3
         )
         stale = diag["id:stale.cz@sd"]["found"]
-        self.assertEqual(
-            [(f["epg_id"], f["programmes"], f["usable"]) for f in stale], [("Stale.cz", 1, False)]
-        )
+        self.assertEqual([(f["epg_id"], f["usable"]) for f in stale], [("Stale.cz", False)])
         sources = {s["name"]: s for s in self.engine.guide_source_status()}
-        self.assertEqual(sources["G3"]["channels"], 2)
+        self.assertEqual(self.db.one("SELECT item_count n FROM sources WHERE id = 3")["n"], 2)
         self.assertEqual(sources["Broken"]["error"], "HTTP 404")
         self.assertFalse(sources["Broken"]["cached"])
 

@@ -237,7 +237,7 @@ class WebTests(WebCase):
             self.assertIsNone(json.loads(data)["results"][0]["now"])
             resp, data = self.request("GET", "/api/epg", cookie=cookie)
             status = {s["name"]: s for s in json.loads(data)["guide_sources"]}
-            self.assertEqual((status["CZ"]["channels"], status["CZ"]["with_programmes"]), (1, 1))
+            self.assertEqual((status["CZ"]["enabled"], status["CZ"]["cached"]), (True, False))
 
             # A mapping remembers the guide it was picked from.
             h = {"X-Requested-With": "aiolineup"}
@@ -446,17 +446,17 @@ class WebApiTests(WebCase):
         )
         self.assertEqual(status, 200)
         # The existing spelling is taken; the list keeps the order given.
-        self.assertEqual(
-            (out["categories"], out["feed_categories"], out["category_edited"]),
-            (["News", "Kids"], ["News", "Kids"], True),
-        )
+        self.assertEqual((out["categories"], out["category_edited"]), (["News", "Kids"], True))
         a1 = self.item("id:a1")
         self.assertEqual(
-            (a1["categories"], a1["feed_categories"], a1["category_edited"]),
-            (["News", "Kids"], ["News", "Kids"], True),
+            (a1["categories"], a1["category_edited"]),
+            (["News", "Kids"], True),
         )
         b1 = self.item("id:b1")
-        self.assertEqual((b1["feed_categories"], b1["category_edited"]), (["Sports"], False))
+        self.assertEqual((b1["categories"], b1["category_edited"]), (["Sports"], False))
+        catalog = self.env.engine.catalog()
+        self.assertEqual(catalog["id:a1"].feed_categories, ["News", "Kids"])
+        self.assertEqual(catalog["id:b1"].feed_categories, ["Sports"])
         _, data = self.call("GET", "/api/channels")
         self.assertEqual(dict(data["facets"]["categories"]), {"News": 2, "Sports": 1, "Kids": 1})
         # The source category the own list hides no longer matches.
@@ -654,9 +654,10 @@ class WebApiTests(WebCase):
             self.assertEqual([i["key"] for i in out["items"]], ["id:a1"], q)
         item = out["items"][0]
         self.assertEqual(
-            (item["name"], item["source_name"], item["logo"], item["source_logo"]),
-            ("Uno", "Alpha One", "https://l/uno.png", ""),
+            (item["name"], item["logo"], item["source_logo"]), ("Uno", "https://l/uno.png", "")
         )
+        _, out = self.call("GET", "/api/channel?key=id:a1")
+        self.assertEqual(out["source_name"], "Alpha One")
         _, out = self.call("PUT", "/api/channel/edit", {"key": "id:a1", "name": ""})
         self.assertEqual(
             (out["name"], out["name_edited"], out["logo_edited"]), ("Alpha One", False, True)
@@ -666,7 +667,7 @@ class WebApiTests(WebCase):
         for logo in ("http://l/x.png", "HTTP://l/x.png"):
             status, _ = self.call("PUT", "/api/channel/edit", {"key": "id:a1", "logo": logo})
             self.assertEqual(status, 400, logo)
-        self.assertFalse(self.item("id:a1")["logo_edited"])
+        self.assertFalse(self.call("GET", "/api/channel?key=id:a1")[1]["logo_edited"])
         # A saved http override (from before) is kept when sent back unchanged, refused when
         # edited to another http URL, and can be replaced or cleared.
         with self.env.db.conn() as c:
