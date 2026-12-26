@@ -32,9 +32,9 @@ See the Development section of the [README](../README.md) (layout block).
 Single admin with a signed session cookie (HttpOnly, SameSite=Strict, 30 days), login rate limit
 (10 failures / 15 min), CSRF blocked by `X-Requested-With` + same-origin, data only as a JSON body. Feeds need
 only the path token (constant-time compare, masked in logs). SSRF: http/https only, public
-address check on every hop (embedded IPv4 checked for NAT64 and similar forms), connection
+address check on every hop unless `ALLOW_PRIVATE_SOURCES` (embedded IPv4 checked for NAT64 and similar forms), connection
 pinned to the checked addresses, ≤5 redirects, size limits during
-download and decompression. Expat loads no external entities or DTDs and rejects expansion bombs. Strict
+download and decompression. Expat loads no external entities or external DTDs and rejects expansion bombs. Strict
 CSP, upstream text via `textContent` only. Secrets from env or `/data` only.
 
 ## Data model
@@ -120,7 +120,7 @@ selected channel also queues the guide (15 s debounce).
   without programmes never takes a namesake's through the name fallback. The UI warns when a feed
   passes an AIOStreams limit.
 - A failed fetch keeps the last good data and is shown per source. A failed build keeps the old
-  files, except that on a data folder without hard links a failed gzip swap keeps the new plain
+  files, except that where no hard link could be made a failed gzip swap keeps the new plain
   guide and removes the gzip copy.
 
 ## Background jobs

@@ -31,7 +31,7 @@ The README gives the overview. This page lists the exact rules the service follo
   comes back by itself when it reappears.
 * The Add channels page searches by name (the own name and the source name) or `tvg-id`,
   filters by source, category, country, language, selection and guide coverage, can select or
-  deselect everything a filter matches, and shows the number of each selected channel that a
+  deselect everything a filter matches (up to 2000 at once), and shows the number of each selected channel that a
   playlist still has.
 * The My channels page lists the selected channels by number. A row's number is a field (type,
   Enter, the list re-sorts); a click on the row opens a panel with the number, own name and
@@ -138,7 +138,7 @@ The README gives the overview. This page lists the exact rules the service follo
     rebinding.
   * At most 5 redirects are followed.
   * Size limits are enforced while downloading and again while decompressing.
-* **XML:** expat loads no external entities or DTDs and rejects entity-expansion bombs.
+* **XML:** expat loads no external entities or external DTDs and rejects entity-expansion bombs.
 * **UI:** strict Content Security Policy with no inline scripts or styles. Upstream text is
   only ever inserted with `textContent`.
 * **Server:** request bodies are capped at 1 MiB (12 MiB for a backup import), socket timeouts

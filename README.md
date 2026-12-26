@@ -156,8 +156,8 @@ passwords.
 * Every channel in the playlist has a `tvg-id` that matches its guide entry, so players match
   them reliably. Country and language are added as `tvg-country` and `tvg-language` where known.
   When two selected channels would read as one in AIOStreams (same id ignoring case, or one is
-  the other plus `@SD`, `@HD`, `@FHD`, `@UHD` or `@4K`), the one selected later gets `~2` after
-  its id.
+  the other plus `@SD`, `@HD`, `@FHD`, `@UHD` or `@4K`), the one selected later gets a suffix
+  such as `~2` after its id.
 * If your player only takes a playlist, turn on the guide link in **Settings**. It adds an
   `x-tvg-url` header pointing at `epg.xml` (needs `PUBLIC_URL`).
 * Players cache sources too. AIOStreams by default keeps the playlist for 6 h and the guide for
@@ -166,7 +166,7 @@ passwords.
   upstream `tvg-name` is dropped, so AIOStreams shows alternatives as one channel and matches
   the guide by id. Channels whose names collide get their id appended to the guide's display
   name. AIOStreams offers at most the first 8 addresses of a channel; the playlist lists every
-  stream that is switched on.
+  distinct stream that is switched on.
 * AIOStreams reads a playlist up to 16 MB with 10 000 entries, and a guide up to 128 MB
   decompressed with 200 000 programmes. The UI warns you when a feed passes one. A few dozen
   channels with a week of data come to a few MiB.
@@ -197,7 +197,7 @@ Details are in [docs/features.md](docs/features.md#security).
 ## Resource use
 
 Guides are streamed and filtered as they are read, never loaded whole. In one measurement
-(2026-12-26), filtering a 480 MiB guide peaked at 23 MiB of memory. A running instance idles at
+(2026-12-26), the filtering pass over a 480 MiB guide peaked at 23 MiB of memory. A running instance idles at
 around 40 MiB, and its background worker sleeps between jobs. Small servers handle it fine.
 `scripts/measure_memory.py` measures peak memory for your own guides.
 

@@ -79,8 +79,8 @@ Settings → Backup keeps the admin's own work as one JSON file (manual backups 
   follow the order channels were added, which the file keeps (`added_at`), so they survive.
 - **Memory:** `scripts/measure_memory.py <backup.json>` runs the import and an export into a
   throwaway database. In one measurement (2026-12-26), an 11.9 MiB file of 213 000 one-word
-  category rows peaked at 114 MiB RSS (interpreter baseline 26 MiB) and took 2.0 s to check and
-  apply. This is one measurement, not a worst case; the container's limit is 256 MiB. Rows are
+  category rows peaked at 114 MiB RSS (interpreter baseline 26 MiB) and took 2.0 s to read, check
+  and apply. This is one measurement, not a worst case; the container's limit is 256 MiB. Rows are
   held as tuples and each section of the parsed file is freed once it is checked.
 
 The data volume itself is not backed up by the service. If it is lost: deploy a fresh instance

@@ -29,7 +29,7 @@ Success criteria:
 ## Positioning
 
 - **Small and frugal.** One stdlib-only process that filters a 480 MiB guide in 23 MiB peak RSS
-  (one measurement, 2026-12-26).
+  (one measurement of the filtering pass, 2026-12-26).
 - **Nothing automatic that could be wrong.** No auto-selection, no name-based merging or EPG
   matching; similarity is only offered as a suggestion.
 
