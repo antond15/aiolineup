@@ -861,39 +861,42 @@ class Engine:
                 lc, start, stop, title = json.loads(line)
                 yield source_id, lc, start, stop, title
 
-        with self.db.conn() as c:
-            self._require_source(src)
-            c.execute("DELETE FROM epg_schedule WHERE source_id = ?", (source_id,))
-            if sched.exists():
-                with open(sched, encoding="utf-8", newline="\n") as fh:
-                    c.executemany(
-                        "INSERT INTO epg_schedule (source_id, epg_id_lc, start, stop, title)"
-                        " VALUES (?, ?, ?, ?, ?)",
-                        schedule_rows(fh),
-                    )
-            c.execute("DELETE FROM epg_channels WHERE source_id = ?", (source_id,))
-            c.executemany(
-                "INSERT INTO epg_channels (source_id, epg_id, epg_id_lc, display_name, programmes, first_start, last_stop)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [
-                    (
-                        source_id,
-                        e.epg_id,
-                        lc,
-                        e.display_name,
-                        e.programmes,
-                        e.first_start,
-                        e.last_stop,
-                    )
-                    for lc, e in scan.index.items()
-                ],
-            )
-            fields = {"fragment_key": wanted_key, "item_count": len(scan.index), **fields}
-            cols = ", ".join(f"{k} = ?" for k in fields)
-            c.execute(f"UPDATE sources SET {cols} WHERE id = ?", (*fields.values(), source_id))
-            scanned = self.db.get_kv("schedule_scanned", {}) or {}
-            scanned[str(source_id)] = time.time()
-            self.db.set_kv("schedule_scanned", scanned)
+        try:
+            with self.db.conn() as c:
+                self._require_source(src)
+                c.execute("DELETE FROM epg_schedule WHERE source_id = ?", (source_id,))
+                if sched.exists():
+                    with open(sched, encoding="utf-8", newline="\n") as fh:
+                        c.executemany(
+                            "INSERT INTO epg_schedule (source_id, epg_id_lc, start, stop, title)"
+                            " VALUES (?, ?, ?, ?, ?)",
+                            schedule_rows(fh),
+                        )
+                c.execute("DELETE FROM epg_channels WHERE source_id = ?", (source_id,))
+                c.executemany(
+                    "INSERT INTO epg_channels (source_id, epg_id, epg_id_lc, display_name, programmes, first_start, last_stop)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (
+                            source_id,
+                            e.epg_id,
+                            lc,
+                            e.display_name,
+                            e.programmes,
+                            e.first_start,
+                            e.last_stop,
+                        )
+                        for lc, e in scan.index.items()
+                    ],
+                )
+                fields = {"fragment_key": wanted_key, "item_count": len(scan.index), **fields}
+                cols = ", ".join(f"{k} = ?" for k in fields)
+                c.execute(f"UPDATE sources SET {cols} WHERE id = ?", (*fields.values(), source_id))
+                scanned = self.db.get_kv("schedule_scanned", {}) or {}
+                scanned[str(source_id)] = time.time()
+                self.db.set_kv("schedule_scanned", scanned)
+        finally:
+            sched.unlink(missing_ok=True)
 
     def _schedule_stale(self, source_id: int) -> bool:
         """Has the stored 48-hour schedule of this guide aged past SCHEDULE_STALE_SECONDS?
@@ -955,8 +958,6 @@ class Engine:
             self._mark(src, last_attempt=now, last_error=f"Could not store guide: {exc}")
             log.warning("guide source %s store failed: %s", sid, exc)
             return False
-        finally:
-            self.schedule_tmp_path(sid).unlink(missing_ok=True)
         try:
             try:
                 os.replace(tmp_raw, raw)
