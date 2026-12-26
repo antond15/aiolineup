@@ -1,10 +1,14 @@
 import gzip
+import http.client
+import io
 import ipaddress
 import socket
+import tempfile
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest import mock
 
 from aiolineup import fetch
@@ -72,6 +76,17 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/caf%C3%A9?q=%C5%A1&x=%20":
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/redirect-utf8":
+            self.send_response(302)
+            # send_header writes latin-1, so these are the raw UTF-8 bytes on the wire.
+            self.send_header("Location", "/café?q=š&x=%20".encode().decode("latin-1"))
+            self.end_headers()
         else:
             self.send_response(500)
             self.end_headers()
@@ -276,6 +291,88 @@ class FetchTests(unittest.TestCase):
         for cut in (data[: len(data) // 2], data[:-4], gzip.compress(b"a") + data[:20]):
             with self.subTest(len(cut)), self.assertRaisesRegex(fetch.FetchError, "Truncated"):
                 fetch.gunzip_bounded(cut, 1024 * 1024)
+
+    def test_port_zero_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "port"):
+            fetch.validate_url("http://example.com:0/x")
+
+    def test_non_ascii_path_and_query_are_percent_encoded(self):
+        for path in ("/café?q=š&x=%20", "/redirect-utf8"):
+            with self.subTest(path):
+                data, _ = fetch.download_bytes(
+                    self.base + path, timeout=5, max_bytes=100, allow_private=True
+                )
+                self.assertEqual(data, b"ok")
+
+    def test_url_that_cannot_be_encoded_is_a_fetch_error(self):
+        for url in (self.base + "/\ud800", "http://a..é/x"):
+            with self.subTest(url), self.assertRaisesRegex(fetch.FetchError, "encoded"):
+                fetch.download_bytes(url, timeout=5, max_bytes=100, allow_private=True)
+
+    def test_idna_host_is_used_for_resolve_and_connect(self):
+        seen = []
+        real = socket.getaddrinfo
+
+        def spy(host, port, *args, **kwargs):
+            seen.append(host)
+            return real("127.0.0.1", port, *args, **kwargs)
+
+        with mock.patch("socket.getaddrinfo", spy):
+            data, _ = fetch.download_bytes(
+                f"http://exämple.test:{self.server.server_address[1]}/data",
+                timeout=5,
+                max_bytes=100,
+                allow_private=True,
+            )
+        self.assertEqual(data, b"#EXTM3U\n")
+        self.assertIn("xn--exmple-cua.test", seen)
+        self.assertNotIn("exämple.test", seen)
+
+    def _parsed(self, raw: bytes):
+        class Sock:
+            def makefile(self, mode):
+                return io.BytesIO(raw)
+
+        resp = http.client.HTTPResponse(Sock())
+        resp.begin()
+        conn = mock.Mock()
+        return conn, resp
+
+    def test_chunked_body_ignores_a_contradictory_length(self):
+        raw = (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+            b"Content-Length: 99\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+        )
+        conn, resp = self._parsed(raw)
+        with mock.patch.object(fetch, "_open", return_value=(conn, resp)):
+            data, result = fetch.download_bytes(
+                "http://example.com/x", timeout=5, max_bytes=100, allow_private=True
+            )
+        self.assertEqual(data, b"hello")
+        self.assertEqual(result.size, 5)
+
+    def test_malformed_content_length_is_treated_as_absent(self):
+        raw = b"HTTP/1.1 200 OK\r\nContent-Length: \xb2\r\nConnection: close\r\n\r\nhello"
+        conn, resp = self._parsed(raw)
+        with mock.patch.object(fetch, "_open", return_value=(conn, resp)):
+            data, result = fetch.download_bytes(
+                "http://example.com/x", timeout=5, max_bytes=100, allow_private=True
+            )
+        self.assertEqual(data, b"hello")
+        self.assertEqual(result.size, 5)
+
+    def test_decompressed_size_error_is_format_neutral(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "playlist.m3u.gz"
+            path.write_bytes(gzip.compress(b"#EXTM3U\n" + b"x" * 5000))
+            with self.assertRaises(fetch.SizeLimitExceeded) as cm:
+                fh, reader = fetch.open_maybe_gzip(path, 100)
+                try:
+                    while reader.read(1024):
+                        pass
+                finally:
+                    fh.close()
+            self.assertNotIn("guide", str(cm.exception).lower())
 
 
 if __name__ == "__main__":

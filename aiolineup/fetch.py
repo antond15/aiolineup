@@ -72,9 +72,11 @@ def validate_url(url: str) -> str:
     if any(ch.isspace() or ord(ch) < 32 for ch in url):
         raise ValueError("URL contains whitespace or control characters.")
     try:
-        parts.port  # noqa: B018 - raises on invalid port
+        port = parts.port  # raises on invalid port
     except ValueError as exc:
         raise ValueError("URL has an invalid port.") from exc
+    if port == 0:
+        raise ValueError("URL has an invalid port.")
     return url
 
 
@@ -219,26 +221,63 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
             raise
 
 
+def _idna_host(host: str) -> str:
+    """ASCII host for the address check and the connection. IP literals stay as they are."""
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise FetchError(f"Host {host} cannot be encoded.") from exc
+
+
+def _ascii_request_target(target: str) -> str:
+    """Percent-encode only non-ASCII characters (UTF-8); ASCII and existing %XX stay."""
+    out: list[str] = []
+    try:
+        for ch in target:
+            if ord(ch) < 128:
+                out.append(ch)
+            else:
+                out.extend(f"%{b:02X}" for b in ch.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise FetchError("URL path cannot be encoded.") from exc
+    return "".join(out)
+
+
+def _location(value: str) -> str:
+    """A Location header as text: http.client reads it as latin-1, servers send UTF-8."""
+    try:
+        return value.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return value
+
+
 def _open(
     url: str, headers: dict[str, str], timeout: float, allow_private: bool, deadline: _Deadline
 ):
     parts = urlsplit(url)
     https = parts.scheme == "https"
-    port = parts.port or (443 if https else 80)
-    ips = resolve(parts.hostname, port, allow_private)
-    cls = _PinnedHTTPS if https else _PinnedHTTP
-    conn = cls(parts.hostname, port, ips, timeout, deadline)
+    host = _idna_host(parts.hostname)
+    port = parts.port if parts.port is not None else (443 if https else 80)
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
+    target = _ascii_request_target(path)
+    ips = resolve(host, port, allow_private)
+    cls = _PinnedHTTPS if https else _PinnedHTTP
+    conn = cls(host, port, ips, timeout, deadline)
     try:
-        conn.request("GET", path, headers=headers)
+        conn.request("GET", target, headers=headers)
         return conn, conn.getresponse()
     except (OSError, http.client.HTTPException) as exc:
         conn.close()
         if deadline.expired:
             raise FetchError(TOO_LONG) from exc
-        raise FetchError(f"Could not connect to {parts.hostname}: {_describe(exc)}") from exc
+        raise FetchError(f"Could not connect to {host}: {_describe(exc)}") from exc
     except BaseException:
         conn.close()
         raise
@@ -297,7 +336,7 @@ def _follow(
                 if not location:
                     raise FetchError(f"Redirect (HTTP {resp.status}) without a Location header.")
                 try:
-                    url = validate_url(urljoin(url, location))
+                    url = validate_url(urljoin(url, _location(location)))
                 except ValueError as exc:
                     raise FetchError(f"Refusing redirect: {exc}") from exc
                 continue
@@ -306,10 +345,12 @@ def _follow(
             if resp.status != 200:
                 raise FetchError(f"Upstream returned HTTP {resp.status} {resp.reason}.")
 
-            length = resp.getheader("Content-Length")
-            if length and length.isdigit() and int(length) > max_bytes:
+            # Trust http.client's framing. Capture length once: None when chunked or
+            # malformed, and resp.length shrinks while reading.
+            length = resp.length
+            if length is not None and length > max_bytes:
                 raise SizeLimitExceeded(
-                    f"Upstream file is {int(length) // (1024 * 1024)} MiB, over the "
+                    f"Upstream file is {length // (1024 * 1024)} MiB, over the "
                     f"{max_bytes // (1024 * 1024)} MiB download limit."
                 )
             total = 0
@@ -324,7 +365,7 @@ def _follow(
                 if deadline.expired:  # the watchdog's shutdown reads as a clean EOF
                     raise FetchError(TOO_LONG)
                 if not chunk:
-                    if length and length.isdigit() and total != int(length):
+                    if length is not None and total != length:
                         raise FetchError("Download ended early (connection closed mid-body).")
                     break
                 total += len(chunk)
@@ -389,7 +430,7 @@ class BoundedReader:
         self.count += len(data)
         if self.count > self._limit:
             raise SizeLimitExceeded(
-                f"Decompressed guide exceeds the {self._limit // (1024 * 1024)} MiB limit."
+                f"Decompressed size exceeds the {self._limit // (1024 * 1024)} MiB limit."
             )
         return data
 
