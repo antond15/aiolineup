@@ -222,6 +222,31 @@ class AssembleTests(unittest.TestCase):
         )
         self.assertEqual(stats.programmes, 1)
 
+    def test_cleanup_error_preserves_swap_error_and_removes_other_files(self):
+        out_xml, out_gz = self.dir / "guide.xml", self.dir / "guide.xml.gz"
+        out_xml.write_bytes(b"old XML")
+        out_gz.write_bytes(b"old gzip")
+        replace = xmltv.os.replace
+        unlink = Path.unlink
+
+        def fail_replace(a, b):
+            if b == out_gz or a.name.endswith(".previous"):
+                raise OSError("swap failed")
+            replace(a, b)
+
+        def fail_unlink(path, *args, **kwargs):
+            if path.name == "guide.xml.gz.tmp":
+                raise OSError("cleanup failed")
+            unlink(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(xmltv.os, "replace", fail_replace),
+            mock.patch.object(Path, "unlink", fail_unlink),
+            self.assertRaisesRegex(OSError, "swap failed"),
+        ):
+            xmltv.assemble([], {}, [], out_xml, out_gz, not_before=None, not_after=None)
+        self.assertFalse(out_xml.with_name("guide.xml.previous").exists())
+
     def test_routes_rename_dedupe_and_window(self):
         frag1 = self.dir / "1.xml"
         frag1.write_text(

@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -384,12 +385,22 @@ def assemble(
                 if had_xml:
                     os.replace(previous_xml, out_xml)
                 else:
-                    out_xml.unlink()
+                    out_xml.unlink(missing_ok=True)
             except OSError:
                 with suppress(OSError):
                     out_gz.unlink(missing_ok=True)
             raise
     finally:
+        failure = sys.exception()
+        cleanup_error = None
         for p in (tmp_xml, tmp_gz, previous_xml):
-            p.unlink(missing_ok=True)
+            try:
+                p.unlink(missing_ok=True)
+            except OSError as exc:
+                if failure is not None:
+                    failure.add_note(f"Could not remove {p.name}: {exc}")
+                elif cleanup_error is None:
+                    cleanup_error = exc
+        if cleanup_error is not None:
+            raise cleanup_error
     return stats

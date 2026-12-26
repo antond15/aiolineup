@@ -779,6 +779,8 @@ class Engine:
                 fh.close()
         except fetch.NotModified:
             with self.db.conn():
+                if self._lookup_changed(settings):
+                    return
                 current = self.db.get_kv("metadata_state")
                 if current:
                     self.db.set_kv("metadata_state", {**current, "error": None})

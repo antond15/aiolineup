@@ -1620,6 +1620,21 @@ class EngineTests(unittest.TestCase):
                 row = self.db.one("SELECT last_error FROM sources WHERE id = 1")
                 self.assertEqual(row[0], message if message.startswith("Skipped ") else None)
 
+    def test_metadata_304_does_not_clear_error_after_url_change(self):
+        self.db.set_kv("settings", {"enrich_languages": True, "metadata_url": "https://old/feeds"})
+        state = {"error": "HTTP 500", "etag": '"old"'}
+        self.db.set_kv("metadata_state", state)
+
+        def respond(*args, **kwargs):
+            self.db.set_kv(
+                "settings", {"enrich_languages": True, "metadata_url": "https://new/feeds"}
+            )
+            raise fetch.NotModified
+
+        with mock.patch.object(fetch, "download_to_file", respond):
+            self.engine.refresh_languages()
+        self.assertEqual(self.db.get_kv("metadata_state"), state)
+
     def test_metadata_error_is_raw_and_cleared_when_disabled(self):
         self.db.set_kv("settings", {"enrich_languages": True})
         self.refresh()
