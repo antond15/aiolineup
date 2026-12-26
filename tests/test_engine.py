@@ -1692,6 +1692,44 @@ class EngineTests(unittest.TestCase):
         self.engine.refresh_languages()
         self.assertFalse(self.db.get_kv("metadata_state"))  # etag gone too: re-enable refetches
 
+    def test_bulk_selection_keeps_request_order_for_export_ids(self):
+        self.up.content["https://a/a.m3u"] = (
+            b"#EXTM3U\n"
+            b'#EXTINF:-1 tvg-id="Nova@HD",Nova HD\nhttp://n/hd\n'
+            b'#EXTINF:-1 tvg-id="Nova",Nova\nhttp://n/sd\n'
+        )
+        self.refresh(1)
+        self.engine.set_selection(["id:nova@hd", "id:nova"], [])
+        self.assertEqual(self.engine.selection_order(), ["id:nova@hd", "id:nova"])
+        ids = self.engine.exported_ids()
+        self.assertEqual(ids["id:nova@hd"], "Nova@HD")
+        self.assertEqual(ids["id:nova"], "Nova~2")
+
+    def test_long_source_spelling_is_not_taken_over(self):
+        long = "f" * 80
+        typed = "\ufb00" * 40
+        self.up.content["https://a/a.m3u"] = (
+            f'#EXTM3U\n#EXTINF:-1 tvg-id="Long.us" group-title="{long}",Long\nhttp://l/1\n'
+            f'#EXTINF:-1 tvg-id="Other.us" group-title="News",Other\nhttp://o/1\n'
+        ).encode()
+        self.refresh(1)
+        stored = self.engine.set_categories("id:other.us", [typed])
+        self.assertEqual(stored, [typed])
+        self.assertLessEqual(len(stored[0]), 60)
+
+    def test_missing_selected_channel_can_edit_and_reset_categories(self):
+        self.refresh()
+        self.engine.set_selection(["id:nbatv.us@sd"], [])
+        self.up.content["https://b/b.m3u"] = PLAYLIST_B.replace(
+            "NBATV.us@SD", "Other.us@SD"
+        ).encode()
+        self.refresh()
+        self.assertNotIn("id:nbatv.us@sd", self.engine.catalog())
+        stored = self.engine.set_edit("id:nbatv.us@sd", categories=["News"])
+        self.assertEqual(stored["categories"], ["News"])
+        stored = self.engine.set_edit("id:nbatv.us@sd", categories=None)
+        self.assertIsNone(stored["categories"])
+
 
 class StreamingMemoryTests(unittest.TestCase):
     def test_m3u_refresh_streams_in_flat_memory(self):

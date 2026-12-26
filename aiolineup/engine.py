@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -403,15 +404,19 @@ class Engine:
         changed = 0
         ids_before = self.exported_ids(catalog)
         with self.db.conn() as c:
+            # Ids are assigned in added_at order: keep the request's order within a batch.
+            highest = c.execute("SELECT max(added_at) FROM selections").fetchone()[0]
+            ts = now if highest is None else max(now, highest)
             for key in select:
                 ch = catalog.get(key)
                 if ch is None:
                     continue  # only channels that exist can be newly selected
                 if c.execute("SELECT 1 FROM selections WHERE channel_key = ?", (key,)).fetchone():
                     continue
+                ts = max(ts + 1e-6, math.nextafter(ts, math.inf))
                 c.execute(
                     "INSERT INTO selections (channel_key, name, added_at, number) VALUES (?, ?, ?, ?)",
-                    (key, ch.name, now, self._next_number(c)),
+                    (key, ch.name, ts, self._next_number(c)),
                 )
                 changed += 1
             for key in deselect:
@@ -447,7 +452,7 @@ class Engine:
 
     def _normalise_categories(self, key: str, categories: list[str] | None) -> list[str] | None:
         catalog = self.catalog()
-        if key not in catalog:
+        if key not in catalog and key not in self.selected_keys():
             raise KeyError(key)
         if categories is None:
             return None
@@ -460,7 +465,13 @@ class Engine:
                     spelling.setdefault(cat.casefold(), cat)
         if len({c.casefold() for c in categories}) < len(categories):
             raise ValueError("This channel already has that category.")
-        return [spelling.get(c.casefold(), c) for c in categories]
+        stored = []
+        for category in categories:
+            taken = spelling.get(category.casefold())
+            # A source spelling longer than the 60-character limit would make a backup
+            # unrestorable; keep what the admin typed.
+            stored.append(taken if taken is not None and len(taken) <= 60 else category)
+        return stored
 
     @staticmethod
     def _write_categories(c, key: str, categories: list[str] | None) -> None:
