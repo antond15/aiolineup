@@ -200,7 +200,6 @@ class MigrationTests(unittest.TestCase):
             db = Database(path)
             try:
                 self.assertEqual(db.one("PRAGMA user_version")[0], SCHEMA_VERSION)
-                self.assertEqual(db.upgraded_from, 5)
                 rows = db.query("SELECT channel_key, number FROM selections ORDER BY number")
                 # Feed order of schema 5: (fold(catalogue name), key); a missing channel has
                 # only its stored name. "ARTE [Geo-blocked]" cleans to "ARTE" and ties "arte".
@@ -289,7 +288,6 @@ class MigrationTests(unittest.TestCase):
             db = Database(path)
             try:
                 self.assertEqual(db.one("PRAGMA user_version")[0], SCHEMA_VERSION)
-                self.assertEqual(db.upgraded_from, 4)
                 self.assertEqual(db.one("SELECT count(*) FROM category_overrides")[0], 0)
                 # SCHEMA already made the current table, so the v7 step must leave it alone.
                 cols = [r[1] for r in db.query("PRAGMA table_info(category_overrides)")]
@@ -369,16 +367,6 @@ class MigrationTests(unittest.TestCase):
                 finally:
                     db.close()
 
-    def test_current_database_is_not_marked_upgraded(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "aiolineup.db"
-            Database(path).close()
-            db = Database(path)
-            try:
-                self.assertIsNone(db.upgraded_from)
-            finally:
-                db.close()
-
 
 def _v6_file(tmp: str) -> Path:
     """A database as a real v6 install has it, with one row or more in every table and saved
@@ -449,7 +437,6 @@ class V6MigrationTests(unittest.TestCase):
             db = Database(path)
             try:
                 self.assertEqual(db.one("PRAGMA user_version")[0], SCHEMA_VERSION)
-                self.assertEqual(db.upgraded_from, 6)
                 self.assertEqual(
                     sorted(tuple(r) for r in db.query("SELECT * FROM category_overrides")),
                     [(key, 1, cat) for key, cat in saved],

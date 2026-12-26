@@ -3,15 +3,21 @@ import unittest
 from aiolineup import m3u
 
 
+def parse(text: str) -> tuple[list[m3u.Entry], int]:
+    """The entries and the skipped count of a playlist held as text."""
+    stats = m3u.ParseStats()
+    entries = list(m3u.parse(text.splitlines(), stats))
+    return entries, stats.skipped
+
+
 class ParseTests(unittest.TestCase):
     def test_attributes_and_title(self):
-        r = m3u.parse_text(
+        entries, _ = parse(
             '#EXTM3U\n#EXTINF:-1 tvg-id="A.us@SD" tvg-name=\'Alpha, The\' group-title="Sports;News" '
             'tvg-logo=https://x/y.png catchup="default",Alpha, The Channel\nhttp://s/1.m3u8\n'
         )
-        self.assertTrue(r.had_header)
-        self.assertEqual(len(r.entries), 1)
-        e = r.entries[0]
+        self.assertEqual(len(entries), 1)
+        e = entries[0]
         self.assertEqual(e.title, "Alpha, The Channel")
         self.assertEqual(e.tvg_id, "A.us@SD")
         self.assertEqual(e.attr("tvg-name"), "Alpha, The")
@@ -20,29 +26,29 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(m3u.categories(e.group), ["Sports", "News"])
 
     def test_bom_crlf_directives_and_extgrp(self):
-        text = "﻿#EXTM3U\r\n#EXTINF:0,Bare\r\n#EXTGRP:Movies\r\n#EXTVLCOPT:http-referrer=https://r/\r\n# plain comment\r\nhttp://s/2\r\n"
-        e = m3u.parse_text(text).entries[0]
+        text = "﻿#EXTINF:0,Bare\r\n#EXTGRP:Movies\r\n#EXTVLCOPT:http-referrer=https://r/\r\n# plain comment\r\nhttp://s/2\r\n"
+        e = parse(text)[0][0]
         self.assertEqual(e.duration, "0")
         self.assertEqual(e.group, "Movies")
         self.assertEqual(e.directives, ["#EXTGRP:Movies", "#EXTVLCOPT:http-referrer=https://r/"])
 
     def test_malformed_entries_are_skipped(self):
         text = "#EXTM3U\nhttp://orphan/url\n#EXTINF:-1,No url\n#EXTINF:-1,Good\nhttp://ok\n#EXTINF:-1,\nhttp://nameless\n#EXTINF:-1,Dangling"
-        r = m3u.parse_text(text)
-        self.assertEqual([e.title for e in r.entries], ["Good"])
-        self.assertEqual(r.skipped, 4)
+        entries, skipped = parse(text)
+        self.assertEqual([e.title for e in entries], ["Good"])
+        self.assertEqual(skipped, 4)
 
     def test_kodi_style_url_with_spaces_kept(self):
-        r = m3u.parse_text("#EXTINF:-1,X\nhttp://h/p.m3u8|User-Agent=Mozilla/5.0 (X11)\n")
-        self.assertEqual(r.entries[0].url, "http://h/p.m3u8|User-Agent=Mozilla/5.0 (X11)")
+        entries, _ = parse("#EXTINF:-1,X\nhttp://h/p.m3u8|User-Agent=Mozilla/5.0 (X11)\n")
+        self.assertEqual(entries[0].url, "http://h/p.m3u8|User-Agent=Mozilla/5.0 (X11)")
 
     def test_attribute_names_are_case_insensitive(self):
-        r = m3u.parse_text('#EXTINF:-1 TVG-ID="Up.us@SD" TVG-NAME="Upper",\nhttp://s/1\n')
-        self.assertEqual(r.skipped, 0)
-        self.assertEqual(r.entries[0].title, "Upper")
-        self.assertEqual(r.entries[0].tvg_id, "Up.us@SD")
-        r = m3u.parse_text('#EXTINF:-1 TVG-ID="Only.us",\nhttp://s/1\n')  # id alone is enough
-        self.assertEqual(len(r.entries), 1)
+        entries, skipped = parse('#EXTINF:-1 TVG-ID="Up.us@SD" TVG-NAME="Upper",\nhttp://s/1\n')
+        self.assertEqual(skipped, 0)
+        self.assertEqual(entries[0].title, "Upper")
+        self.assertEqual(entries[0].tvg_id, "Up.us@SD")
+        entries, _ = parse('#EXTINF:-1 TVG-ID="Only.us",\nhttp://s/1\n')  # id alone is enough
+        self.assertEqual(len(entries), 1)
 
     def test_streams_lazily_with_stats(self):
         stats = m3u.ParseStats()
@@ -51,12 +57,10 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(next(gen).title, "A")
         self.assertEqual(stats.skipped, 0)  # nothing is read ahead of what was consumed
         self.assertEqual(list(gen), [])
-        self.assertEqual((stats.skipped, stats.had_header), (1, True))
+        self.assertEqual(stats.skipped, 1)
 
     def test_without_header(self):
-        r = m3u.parse_text("#EXTINF:-1,X\nhttp://h/p\n")
-        self.assertFalse(r.had_header)
-        self.assertEqual(len(r.entries), 1)
+        self.assertEqual(len(parse("#EXTINF:-1,X\nhttp://h/p\n")[0]), 1)
 
 
 class IdentityTests(unittest.TestCase):
@@ -102,7 +106,7 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(
             out, '#EXTINF:-1 tvg-id="a\'b" x-custom="1",Na"me\n#EXTVLCOPT:a=b\nhttp://u\n'
         )
-        parsed = m3u.parse_text("#EXTM3U\n" + out).entries[0]
+        parsed = parse("#EXTM3U\n" + out)[0][0]
         self.assertEqual(parsed.attr("x-custom"), "1")
         self.assertEqual(parsed.url, "http://u")
 

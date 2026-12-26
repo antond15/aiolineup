@@ -138,7 +138,7 @@ class ScanTests(unittest.TestCase):
         big = guide({"A.us": [(ts("20260101100000"), ts("20260101110000"), "x" * 1000)] * 3000})
         gz = write_gz(self.dir / "big.gz", big)
         self.assertLess(gz.stat().st_size, 200_000)  # compresses extremely well
-        with self.assertRaises(fetch.SizeLimitExceeded):
+        with self.assertRaisesRegex(fetch.FetchError, "Decompressed size exceeds"):
             xmltv.scan(gz, set(), self.dir / "f.xml", 1 * MiB)
 
     def test_entity_expansion_bomb_is_rejected(self):
@@ -150,7 +150,7 @@ class ScanTests(unittest.TestCase):
         bomb += f']>\n<tv><channel id="x"><display-name>&{prev};</display-name></channel></tv>'
         p = self.dir / "bomb.xml"
         p.write_text(bomb)
-        with self.assertRaises((xmltv.GuideError, fetch.SizeLimitExceeded)):
+        with self.assertRaises((xmltv.GuideError, fetch.FetchError)):
             xmltv.scan(p, set(), self.dir / "f.xml", 10 * MiB)
 
     def test_external_entities_not_resolved(self):

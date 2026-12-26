@@ -81,7 +81,7 @@ class EngineTests(unittest.TestCase):
         self.engine._execute(set(ids or (1, 2)), True, False)
 
     def playlist(self) -> list[m3u.Entry]:
-        return m3u.parse_text(self.engine.playlist_path.read_text()).entries
+        return list(m3u.parse(self.engine.playlist_path.read_text().splitlines()))
 
     # ------------------------------------------------------------ catalogue / playlist
 
@@ -265,25 +265,21 @@ class EngineTests(unittest.TestCase):
         self.engine.playlist_path.write_text("#EXTM3U\nstale\n")
         self.engine.epg_path.write_text("<tv/>")
         self.engine.epg_gz_path.write_bytes(b"")
-        for version in (4, None):  # an upgraded and a plain database
-            with self.db.conn() as c:
-                if version is not None:
-                    c.execute(f"PRAGMA user_version = {version}")
-            self.engine = self.env.reopen()
-            self.db = self.env.db
-            with (
-                mock.patch.object(self.engine, "build_playlist") as playlist,
-                mock.patch.object(self.engine, "build_epg") as epg,
-                mock.patch.object(self.engine, "request_playlist") as rp,
-                mock.patch.object(self.engine, "request_epg") as re_,
-                mock.patch.object(self.engine, "_run"),
-            ):
-                self.engine.start()
-                self.engine.stop()
-            playlist.assert_not_called()
-            epg.assert_not_called()
-            rp.assert_called_once_with()
-            re_.assert_called_once_with()
+        self.engine = self.env.reopen()
+        self.db = self.env.db
+        with (
+            mock.patch.object(self.engine, "build_playlist") as playlist,
+            mock.patch.object(self.engine, "build_epg") as epg,
+            mock.patch.object(self.engine, "request_playlist") as rp,
+            mock.patch.object(self.engine, "request_epg") as re_,
+            mock.patch.object(self.engine, "_run"),
+        ):
+            self.engine.start()
+            self.engine.stop()
+        playlist.assert_not_called()
+        epg.assert_not_called()
+        rp.assert_called_once_with()
+        re_.assert_called_once_with()
 
     def test_start_builds_the_guide_when_only_the_gzip_is_missing(self):
         self.engine.playlist_path.write_text("#EXTM3U\n")
@@ -317,7 +313,7 @@ class EngineTests(unittest.TestCase):
         self.refresh(1)
         self.engine.set_selection(['name:rock "live"', "name:rock 'live'"], [])
         self.engine.build_playlist()
-        ids = [e.tvg_id for e in m3u.parse_text(self.engine.playlist_path.read_text()).entries]
+        ids = [e.tvg_id for e in m3u.parse(self.engine.playlist_path.read_text().splitlines())]
         self.assertEqual(len(set(i.lower() for i in ids)), 2, ids)
         self.assertEqual(sorted(self.engine.exported_ids().values()), sorted(ids))
 
@@ -385,7 +381,7 @@ class EngineTests(unittest.TestCase):
         self.engine._execute({3}, False, False)
         self.engine.build_playlist()
         playlist_ids = [
-            e.tvg_id for e in m3u.parse_text(self.engine.playlist_path.read_text()).entries
+            e.tvg_id for e in m3u.parse(self.engine.playlist_path.read_text().splitlines())
         ]
         guide_ids, progs = self.epg()
         self.assertEqual(sorted(playlist_ids), ["NOVA@HD~2", "Nova", "Nova~2"])
@@ -407,7 +403,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(engine.selected_keys(), {"id:topgear.uk@sd"})
         engine._execute({1, 2}, True, False)
         self.assertEqual(
-            [e.tvg_id for e in m3u.parse_text(engine.playlist_path.read_text()).entries],
+            [e.tvg_id for e in m3u.parse(engine.playlist_path.read_text().splitlines())],
             ["TopGear.uk@SD"],
         )
 
@@ -1428,7 +1424,7 @@ class EngineTests(unittest.TestCase):
         good = self.engine.fragment_path(3).read_bytes()
         rows = self.db.query("SELECT * FROM epg_channels WHERE source_id = 3")
         for exc in (
-            fetch.SizeLimitExceeded("Decompressed guide exceeds the limit."),
+            fetch.FetchError("Decompressed guide exceeds the limit."),
             sqlite3.OperationalError("disk I/O error"),
             OSError("no space left"),
         ):

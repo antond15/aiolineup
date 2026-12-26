@@ -21,7 +21,6 @@ import socket
 import ssl
 import threading
 import time
-import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,10 +42,6 @@ class FetchError(Exception):
 
 class NotModified(Exception):
     """Upstream answered 304; the cached copy is still current."""
-
-
-class SizeLimitExceeded(FetchError):
-    pass
 
 
 @dataclass
@@ -349,7 +344,7 @@ def _follow(
             # malformed, and resp.length shrinks while reading.
             length = resp.length
             if length is not None and length > max_bytes:
-                raise SizeLimitExceeded(
+                raise FetchError(
                     f"Upstream file is {length // (1024 * 1024)} MiB, over the "
                     f"{max_bytes // (1024 * 1024)} MiB download limit."
                 )
@@ -370,7 +365,7 @@ def _follow(
                     break
                 total += len(chunk)
                 if total > max_bytes:
-                    raise SizeLimitExceeded(
+                    raise FetchError(
                         f"Download exceeded the {max_bytes // (1024 * 1024)} MiB limit."
                     )
                 sink(chunk)
@@ -392,31 +387,6 @@ def download_to_file(url: str, dest: Path, **kwargs) -> FetchResult:
         return download(url, fh.write, **kwargs)
 
 
-def download_bytes(url: str, **kwargs) -> tuple[bytes, FetchResult]:
-    """Download into memory and transparently gunzip (bounded by max_bytes)."""
-    buf = bytearray()
-    result = download(url, buf.extend, **kwargs)
-    return gunzip_bounded(buf, kwargs["max_bytes"]), result
-
-
-def gunzip_bounded(data: bytes | bytearray, max_bytes: int) -> bytes | bytearray:
-    if data[:2] != b"\x1f\x8b":
-        return data  # no copy
-    out = bytearray()
-    while data:  # loop handles multi-member gzip files
-        d = zlib.decompressobj(wbits=31)
-        try:
-            out += d.decompress(data, max_bytes + 1 - len(out))
-        except zlib.error as exc:
-            raise FetchError(f"Corrupt gzip data: {exc}") from exc
-        if len(out) > max_bytes or d.unconsumed_tail:
-            raise SizeLimitExceeded(f"Decompressed size exceeds {max_bytes // (1024 * 1024)} MiB.")
-        if not d.eof:  # input ran out mid-member: never pass a cut-off playlist on
-            raise FetchError("Truncated gzip data.")
-        data = d.unused_data
-    return bytes(out)
-
-
 class BoundedReader:
     """File-like wrapper that raises once more than `limit` bytes were read."""
 
@@ -429,7 +399,7 @@ class BoundedReader:
         data = self._raw.read(size if size and size > 0 else CHUNK)
         self.count += len(data)
         if self.count > self._limit:
-            raise SizeLimitExceeded(
+            raise FetchError(
                 f"Decompressed size exceeds the {self._limit // (1024 * 1024)} MiB limit."
             )
         return data

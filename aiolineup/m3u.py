@@ -54,14 +54,6 @@ class ParseStats:
     """Counters a streaming parse fills in as its entries are consumed."""
 
     skipped: int = 0  # malformed lines / stream URLs without #EXTINF
-    had_header: bool = False
-
-
-@dataclass
-class ParseResult:
-    entries: list[Entry]
-    skipped: int
-    had_header: bool
 
 
 def _split_extinf(body: str) -> tuple[str, str]:
@@ -119,9 +111,6 @@ def parse(lines: Iterable[str], stats: ParseStats | None = None) -> Iterator[Ent
         if not line:
             continue
         upper = line[:12].upper()
-        if upper.startswith("#EXTM3U"):
-            stats.had_header = True
-            continue
         if upper.startswith("#EXTINF:"):
             if pending is not None:
                 stats.skipped += 1  # previous EXTINF never got a URL
@@ -153,13 +142,6 @@ def parse(lines: Iterable[str], stats: ParseStats | None = None) -> Iterator[Ent
 
     if pending is not None:
         stats.skipped += 1
-
-
-def parse_text(text: str) -> ParseResult:
-    """Parse a whole playlist held as text (tests, small inputs)."""
-    stats = ParseStats()
-    entries = list(parse(text.splitlines(), stats))
-    return ParseResult(entries=entries, skipped=stats.skipped, had_header=stats.had_header)
 
 
 # ---------------------------------------------------------------- identity

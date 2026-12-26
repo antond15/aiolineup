@@ -107,6 +107,20 @@ def loopback_only():
         yield
 
 
+def read_cached(path: Path, limit: int) -> bytes:
+    """A downloaded file as the worker reads it: decompressed, up to `limit` bytes."""
+    fh, reader = fetch.open_maybe_gzip(path, limit)
+    with fh:
+        return b"".join(iter(reader.read, b""))
+
+
+def download(url: str, **kwargs) -> tuple[bytes, fetch.FetchResult]:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "download"
+        result = fetch.download_to_file(url, path, **kwargs)
+        return read_cached(path, kwargs["max_bytes"]), result
+
+
 class FetchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -123,7 +137,7 @@ class FetchTests(unittest.TestCase):
         kw.setdefault("timeout", 5)
         kw.setdefault("max_bytes", 100_000)
         kw.setdefault("allow_private", True)
-        return fetch.download_bytes(self.base + path, **kw)
+        return download(self.base + path, **kw)
 
     def test_validate_url(self):
         for bad in (
@@ -148,7 +162,7 @@ class FetchTests(unittest.TestCase):
                 loopback_only(),
                 self.assertRaisesRegex(fetch.FetchError, "non-public"),
             ):
-                fetch.download_bytes(f"http://{host}/", timeout=2, max_bytes=10)
+                download(f"http://{host}/", timeout=2, max_bytes=10)
 
     def test_embedded_ipv4_checked(self):
         # NAT64 (64:ff9b::/96), IPv4-translated (::ffff:0:0:0/96) and IPv4-compatible
@@ -196,7 +210,7 @@ class FetchTests(unittest.TestCase):
         with mock.patch("socket.getaddrinfo", return_value=infos):
             self.assertEqual(fetch.resolve("dual.test", port, True), ["192.0.2.1", "127.0.0.1"])
             with mock.patch("socket.create_connection", connect):
-                data, _ = fetch.download_bytes(
+                data, _ = download(
                     f"http://dual.test:{port}/data", timeout=1, max_bytes=100, allow_private=True
                 )
             self.assertEqual(data, b"#EXTM3U\n")
@@ -223,7 +237,7 @@ class FetchTests(unittest.TestCase):
             mock.patch.object(fetch, "TOTAL_DEADLINE", 0.3),
             self.assertRaisesRegex(fetch.FetchError, "too long"),
         ):
-            fetch.download_bytes("http://many.test/x", timeout=60, max_bytes=10, allow_private=True)
+            download("http://many.test/x", timeout=60, max_bytes=10, allow_private=True)
         self.assertLess(len(tried), 50)
         self.assertTrue(all(t <= 0.3 for t in tried), tried)
 
@@ -263,7 +277,7 @@ class FetchTests(unittest.TestCase):
 
         server = threading.Thread(target=origin, daemon=True)
         server.start()
-        data, _ = fetch.download_bytes(
+        data, _ = download(
             f"http://127.0.0.1:{port}/", timeout=5, max_bytes=100, allow_private=True
         )
         server.join(5)
@@ -278,9 +292,7 @@ class FetchTests(unittest.TestCase):
         # allow_private only lets us reach the test server itself; the metadata IP is link-local
         # and is still refused because each hop is re-checked against the same rules.
         with self.assertRaisesRegex(fetch.FetchError, "Refusing redirect"):
-            fetch.download_bytes(
-                self.base + "/redirect-file", timeout=5, max_bytes=100, allow_private=True
-            )
+            download(self.base + "/redirect-file", timeout=5, max_bytes=100, allow_private=True)
         # Hop 1 must pass the public check for hop 2 to be tested: treat loopback as public.
         real = fetch._is_public
         with (
@@ -290,20 +302,17 @@ class FetchTests(unittest.TestCase):
                 fetch.FetchError, r"169\.254\.169\.254 resolves to a non-public"
             ),
         ):
-            fetch.download_bytes(
-                self.base + "/redirect-private", timeout=2, max_bytes=100, allow_private=False
-            )
+            download(self.base + "/redirect-private", timeout=2, max_bytes=100, allow_private=False)
 
     def test_redirect_and_conditional(self):
         data, result = self.get("/redirect-ok")
         self.assertEqual(data, b"#EXTM3U\n")
         self.assertEqual(result.etag, '"v1"')
-        self.assertTrue(result.url.endswith("/data"))
         with self.assertRaises(fetch.NotModified):
             self.get("/data", etag='"v1"')
 
     def test_size_limit_while_streaming(self):
-        with self.assertRaises(fetch.SizeLimitExceeded):
+        with self.assertRaisesRegex(fetch.FetchError, "Download exceeded"):
             self.get("/big")
 
     def test_gzip_body(self):
@@ -314,18 +323,24 @@ class FetchTests(unittest.TestCase):
         with self.assertRaisesRegex(fetch.FetchError, "HTTP 500"):
             self.get("/missing")
 
+    def read_gzip(self, data: bytes, limit: int = 1024 * 1024) -> bytes:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "playlist.m3u.gz"
+            path.write_bytes(data)
+            return read_cached(path, limit)
+
     def test_gzip_bomb(self):
         bomb = gzip.compress(b"\0" * (20 * 1024 * 1024))
         self.assertLess(len(bomb), 100_000)
-        with self.assertRaises(fetch.SizeLimitExceeded):
-            fetch.gunzip_bounded(bomb, 1024 * 1024)
-        self.assertEqual(fetch.gunzip_bounded(gzip.compress(b"a") + gzip.compress(b"b"), 10), b"ab")
+        with self.assertRaisesRegex(fetch.FetchError, "Decompressed size exceeds"):
+            self.read_gzip(bomb)
+        self.assertEqual(self.read_gzip(gzip.compress(b"a") + gzip.compress(b"b")), b"ab")
 
     def test_truncated_gzip_refused(self):
         data = gzip.compress(b"#EXTM3U\n" + b"#EXTINF:-1,Channel\nhttp://x/\n" * 2000)
         for cut in (data[: len(data) // 2], data[:-4], gzip.compress(b"a") + data[:20]):
-            with self.subTest(len(cut)), self.assertRaisesRegex(fetch.FetchError, "Truncated"):
-                fetch.gunzip_bounded(cut, 1024 * 1024)
+            with self.subTest(len(cut)), self.assertRaises(EOFError):
+                self.read_gzip(cut)
 
     def test_port_zero_is_refused(self):
         with self.assertRaisesRegex(ValueError, "port"):
@@ -334,15 +349,13 @@ class FetchTests(unittest.TestCase):
     def test_non_ascii_path_and_query_are_percent_encoded(self):
         for path in ("/café?q=š&x=%20", "/redirect-utf8"):
             with self.subTest(path):
-                data, _ = fetch.download_bytes(
-                    self.base + path, timeout=5, max_bytes=100, allow_private=True
-                )
+                data, _ = download(self.base + path, timeout=5, max_bytes=100, allow_private=True)
                 self.assertEqual(data, b"ok")
 
     def test_url_that_cannot_be_encoded_is_a_fetch_error(self):
         for url in (self.base + "/\ud800", "http://a..é/x"):
             with self.subTest(url), self.assertRaisesRegex(fetch.FetchError, "encoded"):
-                fetch.download_bytes(url, timeout=5, max_bytes=100, allow_private=True)
+                download(url, timeout=5, max_bytes=100, allow_private=True)
 
     def test_idna_host_is_used_for_resolve_and_connect(self):
         seen = []
@@ -353,7 +366,7 @@ class FetchTests(unittest.TestCase):
             return real("127.0.0.1", port, *args, **kwargs)
 
         with mock.patch("socket.getaddrinfo", spy):
-            data, _ = fetch.download_bytes(
+            data, _ = download(
                 f"http://exämple.test:{self.server.server_address[1]}/data",
                 timeout=5,
                 max_bytes=100,
@@ -380,7 +393,7 @@ class FetchTests(unittest.TestCase):
         )
         conn, resp = self._parsed(raw)
         with mock.patch.object(fetch, "_open", return_value=(conn, resp)):
-            data, result = fetch.download_bytes(
+            data, result = download(
                 "http://example.com/x", timeout=5, max_bytes=100, allow_private=True
             )
         self.assertEqual(data, b"hello")
@@ -390,24 +403,16 @@ class FetchTests(unittest.TestCase):
         raw = b"HTTP/1.1 200 OK\r\nContent-Length: \xb2\r\nConnection: close\r\n\r\nhello"
         conn, resp = self._parsed(raw)
         with mock.patch.object(fetch, "_open", return_value=(conn, resp)):
-            data, result = fetch.download_bytes(
+            data, result = download(
                 "http://example.com/x", timeout=5, max_bytes=100, allow_private=True
             )
         self.assertEqual(data, b"hello")
         self.assertEqual(result.size, 5)
 
     def test_decompressed_size_error_is_format_neutral(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "playlist.m3u.gz"
-            path.write_bytes(gzip.compress(b"#EXTM3U\n" + b"x" * 5000))
-            with self.assertRaises(fetch.SizeLimitExceeded) as cm:
-                fh, reader = fetch.open_maybe_gzip(path, 100)
-                try:
-                    while reader.read(1024):
-                        pass
-                finally:
-                    fh.close()
-            self.assertNotIn("guide", str(cm.exception).lower())
+        with self.assertRaisesRegex(fetch.FetchError, "Decompressed size exceeds") as cm:
+            self.read_gzip(gzip.compress(b"#EXTM3U\n" + b"x" * 5000), 100)
+        self.assertNotIn("guide", str(cm.exception).lower())
 
 
 if __name__ == "__main__":

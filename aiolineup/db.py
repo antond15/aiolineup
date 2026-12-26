@@ -154,9 +154,6 @@ class Database:
         conn = self.conn()
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         conn.executescript(SCHEMA)  # idempotent; executescript manages its own transaction
-        # Schema version this file was upgraded from in this run, else None; an upgrade
-        # usually changes feed output, so the engine rebuilds the feeds at startup.
-        self.upgraded_from: int | None = None
         if version == 0:  # fresh database: starts with no sources
             with conn as c:
                 c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -168,7 +165,6 @@ class Database:
             except BaseException:
                 self.close()
                 raise
-            self.upgraded_from = version
 
     @staticmethod
     def _migrate(c, version: int) -> None:
