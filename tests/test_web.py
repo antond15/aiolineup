@@ -4,6 +4,7 @@ import json
 import logging
 import socket
 import threading
+import time
 import unittest
 from unittest import mock
 from urllib.parse import quote
@@ -800,6 +801,225 @@ class WebApiTests(WebCase):
                     break
                 threading.Event().wait(0.05)
         self.assertTrue(closed)
+
+    def test_concurrent_partial_settings_keep_both_fields(self):
+        real = self.env.db.settings
+
+        def slow_read():
+            current = real()
+            time.sleep(0.2)  # long enough for the other update to read the same values
+            return current
+
+        cookie = self.login()
+        statuses = []
+
+        def put(body):
+            statuses.append(self.request("PUT", "/api/settings", body, H, cookie)[0].status)
+
+        with mock.patch.object(self.env.db, "settings", slow_read):
+            threads = [
+                threading.Thread(target=put, args=({"epg_days": 3},)),
+                threading.Thread(target=put, args=({"epg_past_hours": 12},)),
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(statuses, [200, 200])
+        stored = self.env.db.settings()
+        self.assertEqual((stored["epg_days"], stored["epg_past_hours"]), (3, 12))
+
+    def test_mapping_a_guide_deleted_under_the_write_is_400(self):
+        with self.env.db.conn() as c:
+            c.execute(
+                "INSERT INTO sources (id, kind, name, url, created_at) VALUES"
+                " (93, 'xmltv', 'G', 'https://g/x', 0)"
+            )
+            c.execute("INSERT INTO selections VALUES ('id:a1', 'Alpha One', 0, 1)")
+        started = threading.Event()
+        release = threading.Event()
+
+        def hold_delete():
+            with self.env.db.conn() as c:
+                c.execute("DELETE FROM sources WHERE id = 93")
+                started.set()
+                release.wait(5)
+
+        holder = threading.Thread(target=hold_delete)
+        holder.start()
+        self.assertTrue(started.wait(5))
+        result = []
+
+        def mapping():
+            result.append(
+                self.call(
+                    "PUT",
+                    "/api/epg/mapping",
+                    {"key": "id:a1", "epg_id": "A1", "source_id": 93},
+                )
+            )
+
+        worker = threading.Thread(target=mapping)
+        worker.start()
+        threading.Event().wait(0.2)
+        release.set()
+        worker.join(5)
+        holder.join(5)
+        self.assertEqual(result[0][0], 400)
+        self.assertIn("Unknown guide source", result[0][1]["error"])
+
+    def test_feed_scheme_ignores_the_cookie_override(self):
+        env = TempEnv(PORT="0", HOST="127.0.0.1", SECURE_COOKIES="false")
+        env.engine.build_playlist()
+        env.engine.build_epg()
+        server = serve(env.cfg, env.engine)
+        port = server.socket.getsockname()[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request(
+                "POST",
+                "/api/login",
+                body=json.dumps({"username": "admin", "password": "correct-horse"}),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Requested-With": "aiolineup",
+                    "X-Forwarded-Proto": "https",
+                    "Host": "iptv.example.com",
+                },
+            )
+            resp = conn.getresponse()
+            resp.read()
+            cookie = resp.getheader("Set-Cookie")
+            conn.close()
+            self.assertEqual(resp.status, 200)
+            self.assertNotIn("Secure", cookie)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request(
+                "GET",
+                "/api/overview",
+                headers={
+                    "Cookie": cookie.split(";")[0],
+                    "X-Forwarded-Proto": "https",
+                    "Host": "iptv.example.com",
+                },
+            )
+            resp = conn.getresponse()
+            data = json.loads(resp.read())
+            conn.close()
+            self.assertTrue(data["feeds"]["playlist"].startswith("https://iptv.example.com/"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            env.close()
+
+    def test_gzip_q0_is_honoured_for_the_guide(self):
+        resp, data = self.request(
+            "GET",
+            "/feed/feedtoken_0123456789/epg.xml",
+            headers={"Accept-Encoding": "gzip;q=0, identity"},
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertIsNone(resp.getheader("Content-Encoding"))
+        self.assertIn(b"<tv", data)
+
+    def test_invalid_utf8_and_non_list_selection_are_400(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request(
+            "POST",
+            "/api/login",
+            body=b"\xff\xfe",
+            headers={
+                "Content-Type": "application/json",
+                "X-Requested-With": "aiolineup",
+                "Content-Length": "2",
+            },
+        )
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 400)
+        cookie = self.login()
+        for body in ({"select": 1}, {"select": "id:a1"}, {"deselect": "id:a1"}):
+            resp, data = self.request("POST", "/api/selection", body, H, cookie)
+            self.assertEqual(resp.status, 400, body)
+
+    def test_unread_error_body_closes_the_connection(self):
+        # 413 and 401 reply before reading the body: what follows must not become a request.
+        for path, length, status in (
+            ("/api/login", web.MAX_BODY + 1, b"413"),
+            ("/api/selection", 40, b"401"),
+        ):
+            with self.subTest(path), socket.create_connection(("127.0.0.1", self.port), 5) as sock:
+                sock.sendall(
+                    f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                    f"X-Requested-With: aiolineup\r\nContent-Length: {length}\r\n\r\n"
+                    "GET /health HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+                )
+                data = b"".join(iter(lambda: sock.recv(65536), b""))
+                self.assertIn(status, data.split(b"\r\n", 1)[0])
+                self.assertIn(b"Connection: close", data)
+                self.assertEqual(data.count(b"HTTP/1.1 "), 1)
+
+    def test_wrong_json_types_and_surrogates_are_400(self):
+        with self.env.db.conn() as c:
+            c.execute("INSERT INTO selections VALUES ('id:a1', 'Alpha One', 0, 1)")
+        cookie = self.login()
+        source = {"kind": "m3u", "name": "N", "url": "https://host/x"}
+        cases = [
+            ("POST", "/api/sources", {**source, "name": "\ud800"}),
+            ("POST", "/api/sources", {**source, "name": 5}),
+            ("POST", "/api/sources", {**source, "enabled": "false"}),
+            ("POST", "/api/sources", {**source, "priority": "5"}),
+            ("PUT", "/api/epg/mapping", {"key": "id:a1", "epg_id": False}),
+            ("PUT", "/api/epg/mapping", {"key": "id:a1", "epg_id": "\ud800"}),
+            ("PUT", "/api/channel/edit", {"key": "id:a1", "categories": ["\ud800"]}),
+            ("PUT", "/api/settings", {"enrich_languages": "false"}),
+            ("PUT", "/api/settings", {"epg_days": "3"}),
+            ("PUT", "/api/settings", {"metadata_url": "https://example.com/\ud800"}),
+        ]
+        for method, path, body in cases:
+            with self.subTest(body=ascii(body)):
+                resp, data = self.request(method, path, body, H, cookie)
+                self.assertEqual(resp.status, 400, data)
+                self.assertNotIn(b"codec", data)
+
+    def test_url_repeat_compares_the_address_before_the_pipe(self):
+        with self.env.db.conn() as c:
+            c.execute(
+                "INSERT INTO streams VALUES (91, 3, 'id:a1', 'Alpha One',"
+                " 'http://h/p.m3u8|User-Agent=one', '-1', '{}', '[]')"
+            )
+            c.execute(
+                "INSERT INTO streams VALUES (92, 0, 'id:a1', 'Alpha One',"
+                " 'http://h/p.m3u8|User-Agent=two', '-1', '{}', '[]')"
+            )
+        self.env.engine.invalidate_catalog()
+        self.call("POST", "/api/selection", {"select": ["id:a1"]})
+        _, out = self.call("GET", "/api/channel?key=id:a1")
+        repeats = [s["url_repeat"] for s in out["feed_streams"] if "|User-Agent=" in s["url"]]
+        self.assertEqual(repeats, [False, True])
+
+
+class PublicUrlConfigTests(unittest.TestCase):
+    def test_unusable_public_url_is_ignored(self):
+        cases = {
+            "https://iptv.example.com/lineup/": "https://iptv.example.com/lineup",
+            "iptv.example.com": "",
+            "not a url": "",
+            "https://iptv.example.com/x?y=1": "",
+            "https://iptv.example.com/x?": "",
+            "https://iptv.example.com/#a": "",
+            'https://iptv.example.com/"': "",
+        }
+        for given, kept in cases.items():
+            with self.subTest(given):
+                env = TempEnv(PUBLIC_URL=given)
+                try:
+                    self.assertEqual(env.cfg.public_url, kept)
+                finally:
+                    env.close()
 
 
 if __name__ == "__main__":

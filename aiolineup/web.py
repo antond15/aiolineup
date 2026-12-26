@@ -60,6 +60,23 @@ CSP = (
 )
 
 
+def _wants_gzip(header: str) -> bool:
+    """True when Accept-Encoding lists gzip with a q value above 0."""
+    for part in header.split(","):
+        bits = [b.strip() for b in part.split(";")]
+        if not bits or bits[0].lower() != "gzip":
+            continue
+        quality = 1.0
+        for bit in bits[1:]:
+            if bit.lower().startswith("q="):
+                try:
+                    quality = float(bit.split("=", 1)[1])
+                except ValueError:
+                    quality = 0.0
+        return quality > 0
+    return False
+
+
 class HTTPError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -207,7 +224,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def send_error_json(self, status: int, message: str):
-        self.send_json({"error": message}, status)
+        # An unread request body would be parsed as the next request: drop the connection.
+        extra = {"Connection": "close"} if self._unread_body() else None
+        self.send_json({"error": message}, status, extra)
+
+    def _unread_body(self) -> bool:
+        if self._body_read:
+            return False
+        if self.headers.get("Transfer-Encoding"):
+            return True
+        try:
+            return int(self.headers.get("Content-Length") or 0) != 0
+        except ValueError:
+            return True
 
     def read_json(self, limit: int = MAX_BODY) -> dict:
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -222,9 +251,10 @@ class Handler(BaseHTTPRequestHandler):
         if length > limit:
             raise HTTPError(413, "Request body too large.")
         raw = self.rfile.read(length) if length else b"{}"
+        self._body_read = True
         try:
             data = json.loads(raw or b"{}")
-        except json.JSONDecodeError:
+        except ValueError:  # bad JSON, bad UTF-8 or an over-long number
             raise HTTPError(400, "Invalid JSON.") from None
         if not isinstance(data, dict):
             raise HTTPError(400, "Expected a JSON object.")
@@ -249,7 +279,8 @@ class Handler(BaseHTTPRequestHandler):
         host = host.split(",")[0].strip()
         if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]+", host):
             host = "localhost"
-        return f"{'https' if self.is_https() else 'http'}://{host}"
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip()
+        return f"{'https' if proto == 'https' else 'http'}://{host}"
 
     # ------------------------------------------------------------ dispatch
 
@@ -269,6 +300,7 @@ class Handler(BaseHTTPRequestHandler):
         self._dispatch("DELETE")
 
     def _dispatch(self, method: str):
+        self._body_read = False
         try:
             parts = urlsplit(self.path)
             path = unquote(parts.path)
@@ -317,7 +349,7 @@ class Handler(BaseHTTPRequestHandler):
             path = engine.epg_path
             extra["Vary"] = "Accept-Encoding"
             if (
-                "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+                _wants_gzip(self.headers.get("Accept-Encoding") or "")
                 and engine.epg_gz_path.exists()
             ):
                 path = engine.epg_gz_path
@@ -627,7 +659,7 @@ class Handler(BaseHTTPRequestHandler):
         feed_streams = []
         urls: set[str] = set()
         for sig, row, on in engine.channel_streams(key, prefs):
-            url = row["url"].strip()
+            url = row["url"].strip().split("|", 1)[0]
             feed_streams.append(
                 {
                     "sig": sig,
@@ -671,8 +703,12 @@ class Handler(BaseHTTPRequestHandler):
                 )
             select, deselect = (keys, []) if data["action"] == "select" else ([], keys)
         else:
-            select = [str(k) for k in data.get("select") or []][:BULK_LIMIT]
-            deselect = [str(k) for k in data.get("deselect") or []][:BULK_LIMIT]
+            select = [] if data.get("select") is None else data.get("select")
+            deselect = [] if data.get("deselect") is None else data.get("deselect")
+            if not isinstance(select, list) or not isinstance(deselect, list):
+                raise HTTPError(400, "Select and deselect must be lists.")
+            select = [str(k) for k in select][:BULK_LIMIT]
+            deselect = [str(k) for k in deselect][:BULK_LIMIT]
         changed = engine.set_selection(select, deselect)
         self.send_json({"changed": changed, "selected": len(engine.selected_keys())})
 
@@ -980,16 +1016,19 @@ class Handler(BaseHTTPRequestHandler):
     def api_epg_mapping(self):
         data = self.read_json()
         key = str(data.get("key") or "")
-        if not self.app.db.one("SELECT 1 FROM selections WHERE channel_key = ?", (key,)):
-            raise HTTPError(404, "Channel is not selected.")
         epg_id = data.get("epg_id")
         source_id = data.get("source_id")
-        if source_id is not None:
-            if type(source_id) is not int or not self.app.db.one(
-                "SELECT 1 FROM sources WHERE id = ? AND kind = 'xmltv'", (source_id,)
-            ):
-                raise HTTPError(400, "Unknown guide source.")
         with self.app.db.conn() as c:
+            if not c.execute("SELECT 1 FROM selections WHERE channel_key = ?", (key,)).fetchone():
+                raise HTTPError(404, "Channel is not selected.")
+            if source_id is not None:
+                if (
+                    type(source_id) is not int
+                    or not c.execute(
+                        "SELECT 1 FROM sources WHERE id = ? AND kind = 'xmltv'", (source_id,)
+                    ).fetchone()
+                ):
+                    raise HTTPError(400, "Unknown guide source.")
             if epg_id is None:
                 c.execute("DELETE FROM epg_mappings WHERE channel_key = ?", (key,))
             else:
@@ -1031,12 +1070,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_settings_update(self):
         data = self.read_json()
-        current = self.app.db.settings()
-        new = dict(current)
-        for key, value in data.items():
-            new[key] = self._rule(rules.setting, key, value)
-        self.app.db.set_kv("settings", new)
         engine = self.app.engine
+        disable_languages = False
+        fetch_languages = False
+        # Read, merge and write in one transaction, so concurrent updates keep each other.
+        with self.app.db.conn() as c:
+            current = self.app.db.settings()
+            new = dict(current)
+            for key, value in data.items():
+                new[key] = self._rule(rules.setting, key, value)
+            self.app.db.set_kv("settings", new)
+            if (
+                new["enrich_languages"] != current["enrich_languages"]
+                or new["metadata_url"] != current["metadata_url"]
+            ):
+                if not new["enrich_languages"]:
+                    c.execute("DELETE FROM meta_languages")
+                    engine.clear_metadata_error()
+                    disable_languages = True
+                else:
+                    fetch_languages = True
         if new["playlist_epg_header"] != current["playlist_epg_header"]:
             engine.request_playlist()
         if (new["epg_days"], new["epg_past_hours"]) != (
@@ -1044,18 +1097,11 @@ class Handler(BaseHTTPRequestHandler):
             current["epg_past_hours"],
         ):
             engine.request_epg()
-        if (
-            new["enrich_languages"] != current["enrich_languages"]
-            or new["metadata_url"] != current["metadata_url"]
-        ):
-            if not new["enrich_languages"]:
-                with self.app.db.conn() as c:
-                    c.execute("DELETE FROM meta_languages")
-                engine.clear_metadata_error()
-                engine.invalidate_catalog()
-                engine.request_playlist()
-            else:
-                engine.request_metadata()
+        if disable_languages:
+            engine.invalidate_catalog()
+            engine.request_playlist()
+        elif fetch_languages:
+            engine.request_metadata()
         self.send_json({"settings": new})
 
     # ---------------- backup

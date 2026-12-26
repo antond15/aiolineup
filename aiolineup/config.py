@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import fetch
+
 MiB = 1024 * 1024
+log = logging.getLogger("aiolineup")
 
 
 def _int(name: str, default: int, minimum: int = 0) -> int:
@@ -100,7 +104,7 @@ def load() -> Config:
         admin_user=os.environ.get("ADMIN_USER", "admin") or "admin",
         admin_password=password,
         feed_token=token,
-        public_url=os.environ.get("PUBLIC_URL", "").strip().rstrip("/"),
+        public_url=_public_url(),
         refresh_seconds=_int("REFRESH_SECONDS", 21600, 0),
         request_timeout=_int("REQUEST_TIMEOUT", 60, 1),
         m3u_max_bytes=_int("M3U_MAX_MB", 20, 1) * MiB,
@@ -109,3 +113,18 @@ def load() -> Config:
         allow_private_sources=_bool("ALLOW_PRIVATE_SOURCES", False),
         secure_cookies=None if secure in {"", "auto"} else secure in {"1", "true", "yes", "on"},
     )
+
+
+def _public_url() -> str:
+    """PUBLIC_URL when it is a usable http(s) address; otherwise empty, with a warning."""
+    raw = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
+    if not raw:
+        return ""
+    try:
+        fetch.validate_url(raw)
+        if any(ch in raw for ch in '?#"'):
+            raise ValueError("PUBLIC_URL cannot include a query, fragment or quote.")
+    except ValueError:
+        log.warning("Ignoring PUBLIC_URL %r: not a valid http(s) address.", raw)
+        return ""
+    return raw
