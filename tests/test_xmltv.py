@@ -72,7 +72,7 @@ class ScanTests(unittest.TestCase):
         self.assertEqual([r[3] for r in rows], ["On air now", "Edge", "Other", "Odd"])
         self.assertEqual(rows[0][:3], ["a.us", now - 1800, now + 1800])
         # XML turns a literal tab in an attribute into a space; &#10; stays a newline.
-        self.assertEqual(rows[3][0], xmltv.norm_id("Odd\nid x.us"))
+        self.assertEqual(rows[3][0], "odd\nid x.us")
 
     def test_time_span_is_kept_for_every_id_not_only_wanted_ones(self):
         raw = self.dir / "g.xml"
@@ -119,7 +119,7 @@ class ScanTests(unittest.TestCase):
                     xmltv.scan(p, set(), self.dir / "f.xml", 10 * MiB)
 
     def test_truncated_gzip(self):
-        gz = write_gz(self.dir / "g.gz", self._guide() * 1)
+        gz = write_gz(self.dir / "g.gz", self._guide())
         data = gz.read_bytes()
         gz.write_bytes(data[: len(data) // 2])
         with self.assertRaises(xmltv.GuideError):
@@ -400,30 +400,37 @@ class MemoryTests(unittest.TestCase):
                     fh.write(
                         f'<channel id="c{c}.us"><display-name>Channel {c}</display-name></channel>\n'
                     )
-                start = int(time.time())
+                now = calendar.timegm((2026, 1, 1, 12, 0, 0))
 
                 def stamp(t):  # real XMLTV timestamps, so schedule rows are written too
                     return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(t))
 
-                for i in range(60_000):  # ~60 MiB decompressed
+                for i in range(24_000):  # ~40 MiB decompressed, all inside the schedule window
                     fh.write(
-                        f'<programme start="{stamp(start + i)}" stop="{stamp(start + i + 1)}" channel="c{i % 2000}.us">'
-                        f"<title>Programme {i}</title><desc>{'lorem ipsum ' * 70}</desc></programme>\n"
+                        f'<programme start="{stamp(now + i)}" stop="{stamp(now + i + 1)}" channel="c{i % 2000}.us">'
+                        f"<title>{f'Programme {i} '.ljust(200, 'x')}</title>"
+                        f"<desc>{'lorem ipsum ' * 120}</desc></programme>\n"
                     )
                 fh.write("</tv>\n")
             tracemalloc.start()
-            r = xmltv.scan(gz, {"c1.us"}, d / "frag.xml", 1024 * MiB, schedule_path=d / "sched.tsv")
-            _, peak = tracemalloc.get_traced_memory()
-            tracemalloc.stop()
-            self.assertGreater(r.decompressed_bytes, 50 * MiB)
-            self.assertEqual(r.kept, 30)
-            with open(d / "sched.tsv", encoding="utf-8") as sched:
-                self.assertGreater(sum(1 for _ in sched), 50_000)
-            self.assertLess(peak, 8 * MiB, f"peak traced memory {peak / MiB:.1f} MiB")
-
-
-if __name__ == "__main__":
-    unittest.main()
+            try:
+                r = xmltv.scan(
+                    gz,
+                    {"c1.us"},
+                    d / "frag.xml",
+                    1024 * MiB,
+                    schedule_path=d / "sched.jsonl",
+                    now=now,
+                )
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            self.assertGreater(r.decompressed_bytes, 35 * MiB)
+            self.assertEqual(r.kept, 12)
+            with open(d / "sched.jsonl", encoding="utf-8") as sched:
+                self.assertEqual(sum(1 for _ in sched), 24_000)
+            # The scan itself needs about 1 MiB; anything kept per programme shows well above 4.
+            self.assertLess(peak, 4 * MiB, f"peak traced memory {peak / MiB:.1f} MiB")
 
 
 class DisplayNameTests(unittest.TestCase):
@@ -470,5 +477,10 @@ class DisplayNameTests(unittest.TestCase):
         ]
         shown = self.names(chans)
         self.assertNotEqual(xmltv.name_key(shown[0]), xmltv.name_key(shown[1]))
-        self.assertEqual(xmltv.lookup_key(chans[2].name), xmltv.lookup_key(chans[3].name))
-        self.assertTrue(shown[2] != shown[3] or len(xmltv.name_key(shown[3])) > 256)
+        # AIOStreams matches on the first 256 characters, so these two collide as well.
+        self.assert_unique_lookups(chans, shown)
+        self.assertTrue(shown[2].endswith(" (c)"), shown[2][-10:])
+
+
+if __name__ == "__main__":
+    unittest.main()

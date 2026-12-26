@@ -10,6 +10,7 @@ database, then an export. An XMLTV guide runs the scan the server runs; a playli
 the whole M3U refresh (download from a local copy, parse, insert) into a throwaway database.
 """
 
+import gzip
 import os
 import resource
 import shutil
@@ -38,7 +39,6 @@ def measure_playlist(playlist: Path) -> None:
         db = Database(cfg.db_path)
         engine = Engine(cfg, db)
         with db.conn() as c:
-            c.execute("DELETE FROM sources")
             c.execute(
                 "INSERT INTO sources (id, kind, name, url, created_at)"
                 " VALUES (1, 'm3u', 'measure', 'https://example.invalid/p.m3u', 0)"
@@ -49,7 +49,11 @@ def measure_playlist(playlist: Path) -> None:
             return fetch.FetchResult(url, None, None, playlist.stat().st_size)
 
         fetch.download_to_file = local_copy
-        cfg_limit = max(cfg.m3u_max_bytes, 10 * playlist.stat().st_size)
+        # The cap applies to the expanded text, so count that, one chunk at a time.
+        opener = gzip.open if playlist.suffix.lower() == ".gz" else open
+        with opener(playlist, "rb") as fh:
+            expanded = sum(len(chunk) for chunk in iter(lambda: fh.read(1 << 20), b""))
+        cfg_limit = max(cfg.m3u_max_bytes, expanded)
         object.__setattr__(cfg, "m3u_max_bytes", cfg_limit)
         before = rss_mib()
         started = time.monotonic()
@@ -63,6 +67,8 @@ def measure_playlist(playlist: Path) -> None:
         print(f"time:             {elapsed:.1f} s")
         print(f"peak RSS:         {rss_mib():.1f} MiB (interpreter baseline {before:.1f} MiB)")
         db.close()
+        if src["last_error"]:
+            raise SystemExit(f"Refresh failed: {src['last_error']}")
 
 
 def measure_backup(path: Path) -> None:
@@ -89,6 +95,7 @@ def measure_backup(path: Path) -> None:
         print(f"imported:         {parsed.summary()['counts']}, {refreshing} sources to refresh")
         print(f"time:             {elapsed:.1f} s (check + apply)")
         print(f"peak RSS:         {rss_mib():.1f} MiB (interpreter baseline {before:.1f} MiB)")
+        del parsed  # the server has dropped it by the time anyone exports
         with tempfile.TemporaryFile() as out:
             backup.export(db, out)
             print(f"export:           {out.tell() / 2**20:.1f} MiB written")
@@ -110,11 +117,12 @@ def main() -> None:
     before = rss_mib()
     started = time.monotonic()
     with tempfile.TemporaryDirectory() as tmp:
-        sched = Path(tmp) / "schedule.tsv"
+        sched = Path(tmp) / "schedule.jsonl"
         result = xmltv.scan(
             guide, wanted, Path(tmp) / "fragment.xml", 4 * 1024**3, schedule_path=sched
         )
-        sched_lines = sum(1 for _ in open(sched, encoding="utf-8"))
+        with open(sched, encoding="utf-8") as fh:
+            sched_lines = sum(1 for _ in fh)
         sched_bytes = sched.stat().st_size
     elapsed = time.monotonic() - started
     print(f"guide:            {guide} ({guide.stat().st_size / 2**20:.1f} MiB on disk)")

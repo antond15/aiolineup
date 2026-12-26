@@ -291,6 +291,9 @@ class MigrationTests(unittest.TestCase):
                 self.assertEqual(db.one("PRAGMA user_version")[0], SCHEMA_VERSION)
                 self.assertEqual(db.upgraded_from, 4)
                 self.assertEqual(db.one("SELECT count(*) FROM category_overrides")[0], 0)
+                # SCHEMA already made the current table, so the v7 step must leave it alone.
+                cols = [r[1] for r in db.query("PRAGMA table_info(category_overrides)")]
+                self.assertEqual(cols, ["channel_key", "position", "category"])
                 skip = ("selections", "category_overrides", *NEW_TABLES)
                 self.assertEqual(_snapshot(db.conn(), skip), before)
                 self.assertEqual(before["sources"][3].count("'abc'"), 1)  # v4 step not re-run
@@ -365,16 +368,6 @@ class MigrationTests(unittest.TestCase):
                     )
                 finally:
                     db.close()
-
-    def test_v7_step_is_skipped_when_schema_made_the_list_table(self):
-        """A v4 file has no category table, so SCHEMA creates the v7 one before _migrate."""
-        with tempfile.TemporaryDirectory() as tmp:
-            db = Database(_old_file(tmp, 4))
-            try:
-                cols = [r[1] for r in db.query("PRAGMA table_info(category_overrides)")]
-                self.assertEqual(cols, ["channel_key", "position", "category"])
-            finally:
-                db.close()
 
     def test_current_database_is_not_marked_upgraded(self):
         with tempfile.TemporaryDirectory() as tmp:

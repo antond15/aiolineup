@@ -1,3 +1,4 @@
+import dataclasses
 import http.client
 import io
 import json
@@ -90,6 +91,53 @@ class WebTests(WebCase):
         )
         self.assertEqual(resp.status, 401)
 
+    def test_wrong_username_with_right_password(self):
+        resp, _ = self.request(
+            "POST",
+            "/api/login",
+            {"username": "root", "password": "correct-horse"},
+            {"X-Requested-With": "aiolineup"},
+        )
+        self.assertEqual(resp.status, 401)
+
+    def test_expired_session_rejected(self):
+        issued = time.time() - web.SESSION_TTL - 60
+        with mock.patch.object(web.time, "time", return_value=issued):
+            token = self.server.app.make_session()  # validly signed, expired a minute ago
+        cookie = f"{web.SESSION_COOKIE}={token}"
+        resp, _ = self.request("GET", "/api/overview", cookie=cookie)
+        self.assertEqual(resp.status, 401)
+
+    def test_logout_clears_the_cookie(self):
+        resp, _ = self.request(
+            "POST", "/api/logout", {}, {"X-Requested-With": "aiolineup"}, self.login()
+        )
+        self.assertEqual(resp.status, 200)
+        cookie = resp.getheader("Set-Cookie")
+        self.assertTrue(cookie.startswith(f"{web.SESSION_COOKIE}=;"), cookie)
+        self.assertIn("Max-Age=0", cookie)
+
+    def test_cookie_is_secure_only_behind_https(self):
+        for proto, secure in (("https", True), ("http", False), (None, False)):
+            headers = {"X-Requested-With": "aiolineup"}
+            if proto:
+                headers["X-Forwarded-Proto"] = proto
+            resp, _ = self.request(
+                "POST",
+                "/api/login",
+                {"username": "admin", "password": "correct-horse"},
+                headers,
+            )
+            flags = [f.strip() for f in resp.getheader("Set-Cookie").split(";")]
+            self.assertEqual("Secure" in flags, secure, proto)
+
+    def test_password_change_ends_existing_sessions(self):
+        token = self.server.app.make_session()
+        same = web.App(self.env.cfg, self.env.engine)  # a restart keeps the session
+        self.assertTrue(same.check_session(token))
+        cfg = dataclasses.replace(self.env.cfg, admin_password="another-password")
+        self.assertFalse(web.App(cfg, self.env.engine).check_session(token))
+
     def test_forged_cookie_rejected(self):
         resp, _ = self.request("GET", "/api/overview", cookie="aiolineup_session=9999999999.AAAA")
         self.assertEqual(resp.status, 401)
@@ -153,6 +201,8 @@ class WebTests(WebCase):
         self.assertEqual(resp.status, 400)
         resp, data = self.request("PUT", "/api/settings", {"epg_days": 3}, h, cookie)
         self.assertEqual(json.loads(data)["settings"]["epg_days"], 3)
+        resp, data = self.request("GET", "/api/settings", cookie=cookie)  # stored, not just echoed
+        self.assertEqual(json.loads(data)["settings"]["epg_days"], 3)
 
     def test_epg_search_ignores_accents_and_reports_sources(self):
         db = self.env.db
@@ -194,6 +244,15 @@ class WebTests(WebCase):
             rows = json.loads(self.request("GET", "/api/epg", cookie=cookie)[1])["channels"]
             row = next(r for r in rows if r["key"] == key)
             self.assertEqual((row["mapping"], row["mapping_source"]), ("ČT1.cz", "CZ"))
+            # null returns the channel to automatic matching.
+            resp, _ = self.request(
+                "PUT", "/api/epg/mapping", {"key": key, "epg_id": None}, h, cookie
+            )
+            self.assertEqual(resp.status, 200)
+            rows = json.loads(self.request("GET", "/api/epg", cookie=cookie)[1])["channels"]
+            row = next(r for r in rows if r["key"] == key)
+            self.assertIsNone(row["mapping"])
+            self.assertIsNone(db.one("SELECT 1 FROM epg_mappings WHERE channel_key = ?", (key,)))
         finally:
             with db.conn() as c:
                 c.execute("DELETE FROM sources WHERE id = 90")
@@ -448,7 +507,7 @@ class WebApiTests(WebCase):
         resp, _ = self.request(
             "PUT", "/api/channel/edit", {"key": "id:a1", "categories": ["X"]}, {}, self.cookie
         )
-        self.assertIn(resp.status, (400, 403))
+        self.assertEqual(resp.status, 403)
 
     def test_channels_and_settings_report_the_running_job(self):
         for path in ("/api/channels", "/api/settings"):
@@ -724,6 +783,47 @@ class WebApiTests(WebCase):
         self.assertFalse(engine.raw_path(91).exists())
         self.assertEqual(self.env.db.one("SELECT count(*) n FROM streams")["n"], 0)
         self.assertNotIn("id:a1", engine.catalog())
+
+    def test_source_create_stores_and_queues_it(self):
+        self.env.engine._pending_refresh.clear()  # other tests queue on the shared engine
+        body = {
+            "kind": "m3u",
+            "name": "New",
+            "url": "https://p/new",
+            "enabled": True,
+            "priority": 7,
+        }
+        status, out = self.call("POST", "/api/sources", body)
+        self.assertEqual(status, 201)
+        row = self.env.db.one("SELECT * FROM sources WHERE id = ?", (out["id"],))
+        self.assertEqual(
+            (row["kind"], row["name"], row["url"], row["enabled"], row["priority"]),
+            ("m3u", "New", "https://p/new", 1, 7),
+        )
+        self.assertEqual(self.env.engine.pending()["refresh"], [out["id"]])
+
+    def test_source_url_change_clears_validators_and_queues_a_refresh(self):
+        engine = self.env.engine
+        with self.env.db.conn() as c:
+            c.execute("UPDATE sources SET etag = 'e', last_modified = 'm' WHERE id = 91")
+
+        def validators():
+            row = self.env.db.one("SELECT etag, last_modified FROM sources WHERE id = 91")
+            return (row["etag"], row["last_modified"])
+
+        engine._pending_refresh.clear()
+        self.assertEqual(self.call("PUT", "/api/sources/91", {"url": "https://p/a"})[0], 200)
+        self.assertEqual(validators(), ("e", "m"))  # the same URL keeps the cache
+        self.assertEqual(engine.pending()["refresh"], [])
+        self.assertEqual(self.call("PUT", "/api/sources/91", {"url": "https://p/moved"})[0], 200)
+        self.assertEqual(validators(), (None, None))
+        self.assertEqual(engine.pending()["refresh"], [91])
+
+    def test_single_channel_deselect(self):
+        self.call("POST", "/api/selection", {"select": ["id:a1", "id:a2"]})
+        status, out = self.call("POST", "/api/selection", {"deselect": ["id:a1"]})
+        self.assertEqual((status, out["changed"]), (200, 1))
+        self.assertEqual(self.selected(), {"id:a2"})
 
     def test_epg_search_uses_enabled_guides_and_two_characters(self):
         with self.env.db.conn() as c:

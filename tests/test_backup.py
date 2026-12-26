@@ -100,23 +100,21 @@ def everything(env: TempEnv) -> dict:
 class BackupCase(unittest.TestCase):
     def setUp(self):
         self.up = FakeUpstream().__enter__()
+        self.addCleanup(self.up.__exit__)
         self.env = TempEnv(PORT="0", HOST="127.0.0.1", PUBLIC_URL="https://lineup.example")
+        self.addCleanup(self.env.close)
         populate(self.env, self.up)
-        self.servers: list = []
-        self.addCleanup(self.cleanup)
         self.port, self.cookie = self.start(self.env)
-
-    def cleanup(self):
-        for server in self.servers:
-            server.shutdown()
-            server.server_close()
-        self.env.close()
-        self.up.__exit__()
 
     def start(self, env: TempEnv):
         server = serve(env.cfg, env.engine)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.servers.append(server)
+        # shutdown() waits for the next poll: the default 0.5 s would dominate each test.
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        # Cleanups run last first: each server stops before its env is closed.
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
         port = server.socket.getsockname()[1]
         resp, _ = self.raw(
             port,
@@ -209,8 +207,7 @@ class ExportTests(BackupCase):
         self.assertNotIn("playlist_stats", text)
         self.assertNotIn("epg_coverage", text)
         session = self.env.dir / "session_secret"
-        if session.exists():
-            self.assertNotIn(session.read_text().strip(), text)
+        self.assertNotIn(session.read_text().strip(), text)  # a missing file fails here
 
     def test_export_needs_login(self):
         resp, _ = self.call("GET", "/api/backup", cookie=False)
@@ -433,6 +430,7 @@ class RefusalTests(BackupCase):
         conn.endheaders()
         resp = conn.getresponse()
         self.assertEqual(resp.status, 413)
+        resp.read()  # an unread reply resets the connection under the server
         conn.close()
 
     def test_needs_header_and_login(self):

@@ -1,3 +1,4 @@
+import contextlib
 import gzip
 import http.client
 import io
@@ -92,6 +93,20 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
 
 
+@contextlib.contextmanager
+def loopback_only():
+    """Fail a connection that would leave the machine, so a regression cannot reach out."""
+    real = socket.create_connection
+
+    def connect(address, *args, **kwargs):
+        if not ipaddress.ip_address(address[0]).is_loopback:
+            raise OSError("tests do not connect outside loopback")
+        return real(address, *args, **kwargs)
+
+    with mock.patch("socket.create_connection", connect):
+        yield
+
+
 class FetchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -102,6 +117,7 @@ class FetchTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
 
     def get(self, path, **kw):
         kw.setdefault("timeout", 5)
@@ -127,7 +143,11 @@ class FetchTests(unittest.TestCase):
 
     def test_private_addresses_refused_by_default(self):
         for host in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "[::1]", "localhost", "0.0.0.0"):
-            with self.assertRaises(fetch.FetchError, msg=host):
+            with (
+                self.subTest(host),
+                loopback_only(),
+                self.assertRaisesRegex(fetch.FetchError, "non-public"),
+            ):
                 fetch.download_bytes(f"http://{host}/", timeout=2, max_bytes=10)
 
     def test_embedded_ipv4_checked(self):
@@ -161,12 +181,26 @@ class FetchTests(unittest.TestCase):
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", port)),  # TEST-NET, dead
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
         ]
+        tried = []
+
+        def connect(address, timeout):
+            # Not the real create_connection: it would look the address up in the mock above.
+            tried.append(address[0])
+            if address[0] != "127.0.0.1":
+                raise OSError("unreachable")
+            sock = socket.socket()
+            sock.settimeout(timeout)
+            sock.connect(address)
+            return sock
+
         with mock.patch("socket.getaddrinfo", return_value=infos):
             self.assertEqual(fetch.resolve("dual.test", port, True), ["192.0.2.1", "127.0.0.1"])
-            data, _ = fetch.download_bytes(
-                f"http://dual.test:{port}/data", timeout=1, max_bytes=100, allow_private=True
-            )
+            with mock.patch("socket.create_connection", connect):
+                data, _ = fetch.download_bytes(
+                    f"http://dual.test:{port}/data", timeout=1, max_bytes=100, allow_private=True
+                )
             self.assertEqual(data, b"#EXTM3U\n")
+            self.assertEqual(tried, ["192.0.2.1", "127.0.0.1"])
             with self.assertRaisesRegex(fetch.FetchError, "non-public"):
                 fetch.resolve("dual.test", port, False)
 
@@ -243,13 +277,14 @@ class FetchTests(unittest.TestCase):
     def test_redirect_to_private_or_bad_scheme_refused(self):
         # allow_private only lets us reach the test server itself; the metadata IP is link-local
         # and is still refused because each hop is re-checked against the same rules.
-        with self.assertRaises(fetch.FetchError):
+        with self.assertRaisesRegex(fetch.FetchError, "Refusing redirect"):
             fetch.download_bytes(
                 self.base + "/redirect-file", timeout=5, max_bytes=100, allow_private=True
             )
         # Hop 1 must pass the public check for hop 2 to be tested: treat loopback as public.
         real = fetch._is_public
         with (
+            loopback_only(),
             mock.patch.object(fetch, "_is_public", lambda ip: ip.is_loopback or real(ip)),
             self.assertRaisesRegex(
                 fetch.FetchError, r"169\.254\.169\.254 resolves to a non-public"
