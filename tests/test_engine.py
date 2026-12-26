@@ -325,6 +325,41 @@ class EngineTests(unittest.TestCase):
         playlist.assert_called_once_with()
         epg.assert_called_once_with()
 
+    def test_start_survives_a_failing_first_build(self):
+        cases = (
+            (engine_mod.m3u, "render_entry", "playlist_path", "epg_path"),
+            (engine_mod.xmltv, "assemble", "epg_path", "playlist_path"),
+        )
+        self.refresh()
+        self.engine.set_selection(["id:topgear.uk@sd"], [])
+        for module, name, failed, built in cases:
+            with self.subTest(failed):
+                for path in (self.engine.playlist_path, self.engine.epg_path):
+                    path.unlink(missing_ok=True)
+                self.engine = self.env.reopen()
+                self.db = self.env.db
+                with (
+                    mock.patch.object(module, name, side_effect=OSError("disk full")),
+                    self.assertLogs("aiolineup", "ERROR") as logs,
+                ):
+                    self.engine.start()
+                try:
+                    self.assertTrue(self.engine._thread.is_alive())
+                    self.assertIn("disk full", "".join(logs.output))
+                    self.assertFalse(getattr(self.engine, failed).exists())
+                    self.assertTrue(getattr(self.engine, built).exists())
+                    self.assertIsNone(self.engine.current_job)
+                finally:
+                    self.engine.stop()
+                    self.engine._thread.join(5)
+
+    def test_start_does_not_swallow_an_interrupt(self):
+        with (
+            mock.patch.object(self.engine, "build_playlist", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.engine.start()
+
     def test_clashing_selections_get_one_id_in_playlist_and_guide(self):
         self.up.content["https://a/a.m3u"] = (
             b'#EXTM3U\n#EXTINF:-1 tvg-id="Nova",Nova\nhttps://s/1\n'

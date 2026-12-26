@@ -1365,16 +1365,25 @@ class Engine:
         # version's output rules apply without a button; the worker runs it after the server
         # is up. A failed build keeps the old files.
         if not self.playlist_path.exists():
-            self.build_playlist()
+            self._build_at_start(self.build_playlist)
         else:
             self.request_playlist()
         if not self.epg_path.exists() or not self.epg_gz_path.exists():
-            self.build_epg()
+            self._build_at_start(self.build_epg)
         else:
             self.request_epg()
         self.current_job = None  # the initial builds above leave their label behind
         self._thread = threading.Thread(target=self._run, name="worker", daemon=True)
         self._thread.start()
+
+    @staticmethod
+    def _build_at_start(build: Callable[[], dict]) -> None:
+        """A failing first build (full disk, unwritable folder) must not keep the app and
+        its UI from starting; the feed answers 503 until a later build works."""
+        try:
+            build()
+        except Exception:  # noqa: BLE001
+            log.exception("initial feed build failed")
 
     def stop(self) -> None:
         with self._cond:
