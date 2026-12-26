@@ -326,7 +326,8 @@ class _Conn:
         try:
             if self._depth == 0:
                 if exc_type:
-                    self._conn.execute("ROLLBACK")
+                    if self._conn.in_transaction:
+                        self._conn.execute("ROLLBACK")
                 else:
                     try:
                         self._conn.execute("COMMIT")

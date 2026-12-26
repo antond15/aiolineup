@@ -60,6 +60,19 @@ class ConnTests(unittest.TestCase):
         self.assertEqual(raw.statements, ["BEGIN IMMEDIATE", "COMMIT", "ROLLBACK"])
         self.assertTrue(self._lock_is_free(lock))
 
+    def test_auto_rollback_keeps_the_sqlite_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(Path(tmp) / "aiolineup.db")
+            try:
+                db.conn().execute("PRAGMA max_page_count=8")
+                with self.assertRaises(sqlite3.Error) as cm:
+                    with db.conn() as c:
+                        c.execute("INSERT INTO kv (key, value) VALUES ('big', ?)", ("x" * 200_000,))
+                self.assertNotIn("cannot rollback", str(cm.exception).lower())
+                self.assertTrue(self._lock_is_free(db.conn()._lock))
+            finally:
+                db.close()
+
 
 class FreshDatabaseTests(unittest.TestCase):
     def test_new_database_starts_without_sources(self):
