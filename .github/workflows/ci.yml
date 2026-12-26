@@ -1,9 +1,12 @@
 name: CI
 
-# main only fast-forwards to a dev commit that already passed, so pushes to it are not run again.
+# CI runs on demand: one commit is pushed to a temporary ci/<level>/... branch, which is deleted
+# again. Pushing dev starts nothing; main only moves to a commit with a green full run.
+# Levels, chosen by each job's `if:`: small = check, lint and tests; full = every job. There is no
+# end-to-end job, so flow runs the same jobs as small.
 on:
   push:
-    branches-ignore: [main]
+    branches: ['ci/small/*', 'ci/flow/*', 'ci/full/*']
 
 permissions:
   contents: read
@@ -14,7 +17,8 @@ concurrency:
 
 # Jobs run in parallel. Within a job, later steps run even when an earlier check fails, so one
 # push reports every failure. Commands follow the README's Development commands (standard library
-# only: nothing to install or audit; Ruff runs through uvx, pinned, and is not shipped).
+# only: nothing to install or audit; Ruff runs through uvx, pinned, and is not shipped). Keep the
+# level selection on jobs, not steps, so that a skipped job stays visible.
 jobs:
   static:
     name: Check
@@ -32,14 +36,19 @@ jobs:
         run: uvx ruff@0.17.6 check .
 
   test:
-    name: Tests and build
+    name: Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - id: test
-        run: python3 -m unittest discover -s tests -t .
-      - if: ${{ !cancelled() }}
-        run: docker build -t aiolineup .
+      - run: python3 -m unittest discover -s tests -t .
+
+  build:
+    name: Build
+    if: startsWith(github.ref_name, 'ci/full/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t aiolineup .

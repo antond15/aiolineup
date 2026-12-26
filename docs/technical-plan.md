@@ -161,9 +161,12 @@ See `docs/deployment.md` → Backups for how to use it.
 ## Testing
 
 `unittest` suites per module (parsing, identity, dedup, persistence, auth, failure recovery, XML
-safety, a memory ceiling test), no network. CI runs the syntax check, the tests and the Docker
-build on every branch except `main`. No browser e2e. Ruff (format and lint, pinned, run through `uvx`) also runs in
-CI's Check job.
+safety, a memory ceiling test), no network. No browser e2e.
+
+CI runs on demand, when a commit is pushed to a temporary `ci/<level>/...` branch; pushing `dev`
+or `main` starts nothing. `small` and `flow` run the Check job (syntax check, Ruff format and lint,
+pinned, through `uvx`) and the tests; `full` adds the Docker build. `main` only moves to a commit
+with a green `full` run.
 
 ## Roadmap
 
