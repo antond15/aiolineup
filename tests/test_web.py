@@ -924,6 +924,25 @@ class WebApiTests(WebCase):
         self.assertIsNone(resp.getheader("Content-Encoding"))
         self.assertIn(b"<tv", data)
 
+    def test_guide_gzip_vanishing_before_the_open_serves_the_plain_file(self):
+        gz = self.env.engine.epg_gz_path
+        saved = gz.read_bytes()
+        self.addCleanup(gz.write_bytes, saved)
+
+        def vanishing(path, *args, **kwargs):
+            if path == gz:
+                gz.unlink(missing_ok=True)
+            return open(path, *args, **kwargs)
+
+        with mock.patch.object(web, "open", vanishing, create=True):
+            resp, data = self.request(
+                "GET", "/feed/feedtoken_0123456789/epg.xml", headers={"Accept-Encoding": "gzip"}
+            )
+        self.assertEqual(resp.status, 200)
+        self.assertIsNone(resp.getheader("Content-Encoding"))
+        self.assertEqual(resp.getheader("Vary"), "Accept-Encoding")
+        self.assertIn(b"<tv", data)
+
     def test_invalid_utf8_and_non_list_selection_are_400(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         conn.request(

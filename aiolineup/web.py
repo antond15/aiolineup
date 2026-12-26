@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -340,6 +341,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(404, "Not found.")
         engine = self.app.engine
         extra = {"Cache-Control": "no-cache"}
+        gzipped = False
         if name == "playlist.m3u":
             path, ctype = engine.playlist_path, "audio/x-mpegurl; charset=utf-8"
         elif name == "epg.xml.gz":
@@ -348,16 +350,18 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "application/xml; charset=utf-8"
             path = engine.epg_path
             extra["Vary"] = "Accept-Encoding"
-            if (
-                _wants_gzip(self.headers.get("Accept-Encoding") or "")
-                and engine.epg_gz_path.exists()
-            ):
-                path = engine.epg_gz_path
+            gzipped = _wants_gzip(self.headers.get("Accept-Encoding") or "")
+        # Open first: an atomic replace can't change what we send.
+        fh = None
+        if gzipped:
+            with contextlib.suppress(FileNotFoundError):
+                fh = open(engine.epg_gz_path, "rb")
                 extra["Content-Encoding"] = "gzip"
-        try:
-            fh = open(path, "rb")  # open first: an atomic replace can't change what we send
-        except FileNotFoundError:
-            raise HTTPError(503, "Feed not generated yet.") from None
+        if fh is None:
+            try:
+                fh = open(path, "rb")
+            except FileNotFoundError:
+                raise HTTPError(503, "Feed not generated yet.") from None
         with fh:
             st = os.fstat(fh.fileno())
             etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
