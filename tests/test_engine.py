@@ -40,16 +40,12 @@ class FakeUpstream:
         return fetch.FetchResult(f'"{hash(data)}"', None, len(data))
 
     def __enter__(self):
-        self._patches = [
-            mock.patch.object(fetch, "download_to_file", self.download_to_file),
-        ]
-        for p in self._patches:
-            p.start()
+        self._patch = mock.patch.object(fetch, "download_to_file", self.download_to_file)
+        self._patch.start()
         return self
 
     def __exit__(self, *exc):
-        for p in self._patches:
-            p.stop()
+        self._patch.stop()
 
 
 class EngineTests(unittest.TestCase):
