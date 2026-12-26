@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 from urllib.parse import quote
 
-from aiolineup import web
+from aiolineup import config, web
 from aiolineup.web import serve
 from tests.helpers import TempEnv
 
@@ -1185,6 +1185,24 @@ class PublicUrlConfigTests(unittest.TestCase):
             env = TempEnv(PUBLIC_URL="https://user:secretpass@iptv.example.com")
             env.close()
         self.assertNotIn("secretpass", "".join(logs.output))
+
+    def test_feed_token_allows_only_url_safe_ascii(self):
+        env = TempEnv()
+        self.addCleanup(env.close)
+        for token in ("aB3-" * 4, "aB3_" * 4, "_" * 16, "-" * 16):
+            with self.subTest(token), mock.patch.dict("os.environ", FEED_TOKEN=token):
+                self.assertEqual(config.load().feed_token, token)
+        for token in (
+            "a" * 15,
+            "a" * 15 + "á",
+            "a" * 15 + "٣",
+            "a" * 15 + "/",
+            "a" * 8 + "\n" + "a" * 8,
+        ):
+            with self.subTest(token), mock.patch.dict("os.environ", FEED_TOKEN=token):
+                with self.assertRaisesRegex(SystemExit, "FEED_TOKEN") as caught:
+                    config.load()
+                self.assertNotIn(token, str(caught.exception))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,7 +93,7 @@ def load() -> Config:
     token = os.environ.get("FEED_TOKEN", "").strip()
     if not token:
         token = _persistent_secret(data_dir / "feed_token")
-    if len(token) < 16 or not token.replace("-", "").replace("_", "").isalnum():
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,}", token):
         raise SystemExit("FEED_TOKEN must be at least 16 characters of [A-Za-z0-9_-].")
 
     secure = os.environ.get("SECURE_COOKIES", "").strip().lower()
