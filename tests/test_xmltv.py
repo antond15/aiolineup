@@ -150,7 +150,7 @@ class ScanTests(unittest.TestCase):
         bomb += f']>\n<tv><channel id="x"><display-name>&{prev};</display-name></channel></tv>'
         p = self.dir / "bomb.xml"
         p.write_text(bomb)
-        with self.assertRaises((xmltv.GuideError, fetch.FetchError)):
+        with self.assertRaises(xmltv.GuideError):
             xmltv.scan(p, set(), self.dir / "f.xml", 10 * MiB)
 
     def test_external_entities_not_resolved(self):
