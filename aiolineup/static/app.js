@@ -137,9 +137,12 @@ function watchJob(main, job) {
   clearInterval(pollTimer);
   if (job) poll(main, async () => watchJob(main, (await api("GET", "/settings")).job));
 }
-// A job queued by a save or an import starts a moment after the reply.
-const recheckJob = (main) => setTimeout(async () => {
-  if (main.isConnected) await api("GET", "/settings").then((d) => watchJob(main, d.job)).catch(() => {});
+// A job queued by a save or an import starts a moment after the reply. By then the admin may
+// be on a new visit of Add channels or Settings; the other views poll the job themselves.
+const recheckJob = () => setTimeout(async () => {
+  if ($("#app").hidden || !/^#\/(add|settings)\b/.test(location.hash)) return;
+  const main = $("#main");
+  await api("GET", "/settings").then((d) => watchJob(main, d.job)).catch(() => {});
 }, 1500);
 
 // What the current view has to undo when it is left or the session ends.
@@ -317,6 +320,7 @@ views.add = async (main) => {
   let offset = 0, total = 0, sources = [];
   let missing = 0, selectedCount = 0;
   let latest = 0, stale = false; // only the newest list request is used; stale: the list awaits new filters
+  let resets = 0; // counts reloads of the whole list; rows drawn before one are replaced
   let shown = { ...chState }; // the filter behind the counts on screen, which a bulk action applies to
   const tbody = h("tbody");
   const summary = h("div", { class: "summary" });
@@ -416,6 +420,7 @@ views.add = async (main) => {
 
   async function load(reset) {
     const mine = ++latest;
+    if (reset) resets++;
     stale = stale || reset;
     const fresh = stale, at = fresh ? 0 : offset;
     const button = more.querySelector("button");
@@ -463,7 +468,7 @@ views.add = async (main) => {
   }
 
   async function toggle(it, tr, cb) {
-    const want = cb.checked, focused = document.activeElement === cb;
+    const want = cb.checked, focused = document.activeElement === cb, drawnAt = resets;
     cb.disabled = true;
     try {
       const d = await api("POST", "/selection", want ? { select: [it.key] } : { deselect: [it.key] });
@@ -472,6 +477,8 @@ views.add = async (main) => {
         toast("That channel is no longer available.", 4000);
         return load(true);
       }
+      // A reload that started before this reply may show the old state: ask again.
+      if (resets !== drawnAt || stale) return main.isConnected && load(true);
       it.selected = want;
       it.number = null;
       tr.classList.toggle("selected", want);
@@ -540,9 +547,12 @@ views.add = async (main) => {
       h("td", { colspan: 6 }, h("div", { class: "chname", text: m.name }), h("span", { class: "tag miss", text: "Missing from all enabled sources. Kept selected, returns automatically." })));
     cb.addEventListener("change", async () => {
       cb.disabled = true;
+      const drawnAt = resets;
       try {
         const d = await api("POST", "/selection", { deselect: [m.key] });
-        if (tr.isConnected) missing--; // a reload meanwhile has counted again
+        // A reload that started before this reply may still list the row: ask again.
+        if (resets !== drawnAt || stale) return main.isConnected && load(true);
+        missing--;
         tr.remove();
         renderSummary(d.selected ?? selectedCount);
       } catch (e) { cb.checked = true; cb.disabled = false; fail(e); }
@@ -702,15 +712,23 @@ views.channels = async (main) => {
   let categories = []; // category suggestions for the panel's field
 
   // /api/epg has the lineup and guide state; logos and categories come from the catalogue.
+  // Polls can overlap on a slow link: a reply older than one already applied is dropped.
+  let metaAsked = 0, metaApplied = 0, epgAsked = 0, epgApplied = 0;
   async function loadMeta() {
+    const mine = ++metaAsked;
     const next = new Map();
+    let names = [];
     for (let offset = 0; ; offset += 500) {
       const d = await api("GET", `/channels?status=selected&sort=number&limit=500&offset=${offset}`);
       for (const it of d.items) next.set(it.key, it);
-      if (!offset) { categories = d.facets.categories.map(([v]) => v); fill(catNames, categories.map((v) => h("option", { value: v }))); }
+      if (!offset) names = d.facets.categories.map(([v]) => v);
       if (offset + 500 >= d.total) break;
     }
+    if (mine < metaApplied) return;
+    metaApplied = mine;
     meta = next;
+    categories = names;
+    fill(catNames, names.map((v) => h("option", { value: v })));
   }
   const catNames = h("datalist", { id: "cat-names" });
 
@@ -1238,8 +1256,10 @@ views.channels = async (main) => {
   };
 
   async function load(force) {
+    const mine = ++epgAsked;
     const d = await api("GET", "/epg");
-    if (!main.isConnected) return;
+    if (!main.isConnected || mine < epgApplied) return;
+    epgApplied = mine;
     setJob(d.job);
     const json = JSON.stringify(d);
     const changed = force === true || json !== lastJson;
@@ -1318,7 +1338,7 @@ function backupPanel(main) {
       // Imported: never offer the replace again, even if showing the new settings fails.
       toast(`Backup imported. Refreshing ${done.refreshing} ${done.refreshing === 1 ? "source" : "sources"}…`);
       try { await views.settings(main); } catch (err) { fail(err); }
-      recheckJob(main);
+      recheckJob();
     } });
     const cancel = btn(null, "Cancel", { onclick: () => { review.hidden = true; fill(review); } });
     buttons.push(replace, cancel);
@@ -1372,7 +1392,7 @@ views.settings = async (main) => {
           });
           toast("Saved");
           f.playlist_epg_header.disabled = !env.public_url && !f.playlist_epg_header.checked;
-          recheckJob(main);
+          recheckJob();
         } catch (err) { fail(err); }
       } },
         h("div", { class: "settings" },
