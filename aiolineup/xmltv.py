@@ -181,7 +181,7 @@ def scan(
                     if not entry.display_name:
                         entry.display_name = (elem.findtext("display-name") or "").strip()[:200]
             out.write("</tv>\n")
-    except (OSError, EOFError, gzip.BadGzipFile, zlib.error) as exc:
+    except (OSError, EOFError, zlib.error) as exc:
         raise GuideError(f"Could not read guide: {exc}") from None
     finally:
         if fh is not None:
@@ -305,7 +305,7 @@ def assemble(
     tmp_xml = out_xml.with_name(out_xml.name + ".tmp")
     tmp_gz = out_gz.with_name(out_gz.name + ".tmp")
     previous_xml = out_xml.with_name(out_xml.name + ".previous")
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, int]] = set()
     try:
         with open(tmp_xml, "w", encoding="utf-8") as out:
             out.write('<?xml version="1.0" encoding="UTF-8"?>\n')
@@ -314,25 +314,23 @@ def assemble(
             # players build their channel list from it. AIOStreams falls back to matching a
             # channel's name against display names, so names that collide get the id
             # appended: a channel without programmes then never takes a namesake's.
+            own_keys = [lookup_key(ch.name) for ch in channels]
             lookups: dict[str, int] = {}
-            for ch in channels:
-                k = lookup_key(ch.name)
+            for k in own_keys:
                 lookups[k] = lookups.get(k, 0) + 1
             used: set[str] = set()
-            for ch in channels:
+            for ch, own in zip(channels, own_keys, strict=True):
                 el = ET.Element("channel", id=ch.out_id)
                 shown = ch.name
                 # Unique among display names and among the other channels' lookup keys; a
                 # name past 256 characters matches nothing, so it needs no change.
                 n = 0
-                while len(name_key(shown)) <= 256 and (
-                    name_key(shown) in used
-                    or lookups.get(name_key(shown), 0)
-                    > (1 if lookup_key(ch.name) == name_key(shown) else 0)
+                while len(key := name_key(shown)) <= 256 and (
+                    key in used or lookups.get(key, 0) > (1 if own == key else 0)
                 ):
                     n += 1
                     shown = f"{ch.name} ({ch.out_id})" if n == 1 else f"{ch.name} ({ch.out_id}) {n}"
-                used.add(name_key(shown))
+                used.add(key)
                 ET.SubElement(el, "display-name").text = shown
                 if ch.logo:
                     ET.SubElement(el, "icon", src=ch.logo)
@@ -349,8 +347,7 @@ def assemble(
                         targets = routes.get((source_id, norm_id(elem.get("channel") or "")))
                         if not targets:
                             continue
-                        start = elem.get("start") or ""
-                        start_ts = parse_time(start)
+                        start_ts = parse_time(elem.get("start"))
                         if start_ts is None:
                             continue
                         if not _programme_in_window(elem, start_ts, not_before, not_after):
@@ -358,7 +355,7 @@ def assemble(
                             continue
                         elem.tail = "\n"
                         for out_id in targets:
-                            key = (out_id, str(start_ts))
+                            key = (out_id, start_ts)
                             if key in seen:
                                 stats.duplicates += 1
                                 continue

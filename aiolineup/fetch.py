@@ -278,7 +278,7 @@ def _open(
 
 
 def _describe(exc: BaseException) -> str:
-    if isinstance(exc, socket.timeout | TimeoutError):
+    if isinstance(exc, TimeoutError):
         return "timed out"
     if isinstance(exc, ssl.SSLError):
         return f"TLS error ({exc.reason or exc})"

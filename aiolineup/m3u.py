@@ -110,11 +110,7 @@ def parse(lines: Iterable[str], stats: ParseStats | None = None) -> Iterator[Ent
         if upper.startswith("#EXTINF:"):
             if pending is not None:
                 stats.skipped += 1  # previous EXTINF never got a URL
-            try:
-                pending = parse_extinf(line)
-            except Exception:  # noqa: BLE001 - malformed line, keep going
-                pending = None
-                stats.skipped += 1
+            pending = parse_extinf(line)
             directives = []
             continue
         if line.startswith("#"):

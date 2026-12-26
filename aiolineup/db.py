@@ -8,6 +8,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from . import m3u
+
 SCHEMA_VERSION = 7
 
 # Shared by SCHEMA and the v6 step, which rebuilds the table under a temporary name.
@@ -152,6 +154,7 @@ class Database:
         self._local = threading.local()
         self._write_lock = threading.RLock()
         conn = self.conn()
+        conn.execute("PRAGMA journal_mode=WAL")  # stored in the file
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         conn.executescript(SCHEMA)  # idempotent; executescript manages its own transaction
         if version == 0:  # fresh database: starts with no sources
@@ -201,10 +204,8 @@ class Database:
                 self.path, timeout=30, isolation_level=None, check_same_thread=True
             )
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA busy_timeout=30000")
             conn.create_function("fold", 1, _fold, deterministic=True)
             self._local.conn = _Conn(conn, self._write_lock)
             conn = self._local.conn
@@ -246,8 +247,6 @@ def _number_selections(c) -> None:
     feed listed them up to v5: catalogue name folded, then channel key. The catalogue name is
     the one engine._build_catalog gives (first stream of an enabled playlist by priority); a
     channel missing upstream sorts by the name stored when it was selected."""
-    from . import m3u
-
     names: dict[str, str] = {}
     for key, title, attrs in c.execute(
         """SELECT s.channel_key, s.title, s.attrs
@@ -288,9 +287,7 @@ def _list_categories(c) -> None:
 
 def _fold(value):
     """SQL fold(): accent- and case-insensitive text (SQLite's lower() is ASCII-only)."""
-    from .m3u import fold
-
-    return fold(value) if isinstance(value, str) else value
+    return m3u.fold(value) if isinstance(value, str) else value
 
 
 class _Conn:
