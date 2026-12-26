@@ -22,6 +22,7 @@ import calendar
 import gzip
 import html
 import json
+import logging
 import os
 import re
 import shutil
@@ -35,6 +36,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .fetch import open_maybe_gzip
+
+log = logging.getLogger(__name__)
 
 
 class GuideError(Exception):
@@ -392,15 +395,12 @@ def assemble(
             raise
     finally:
         failure = sys.exception()
-        cleanup_error = None
         for p in (tmp_xml, tmp_gz, previous_xml):
             try:
                 p.unlink(missing_ok=True)
             except OSError as exc:
                 if failure is not None:
                     failure.add_note(f"Could not remove {p.name}: {exc}")
-                elif cleanup_error is None:
-                    cleanup_error = exc
-        if cleanup_error is not None:
-            raise cleanup_error
+                else:
+                    log.warning("could not remove guide file %s: %s", p, exc)
     return stats

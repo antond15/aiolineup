@@ -247,6 +247,22 @@ class AssembleTests(unittest.TestCase):
             xmltv.assemble([], {}, [], out_xml, out_gz, not_before=None, not_after=None)
         self.assertFalse(out_xml.with_name("guide.xml.previous").exists())
 
+    def test_published_guide_reports_success_if_rollback_link_cannot_be_removed(self):
+        out_xml, out_gz = self.dir / "guide.xml", self.dir / "guide.xml.gz"
+        out_xml.write_bytes(b"old XML")
+        previous = self.dir / "guide.xml.previous"
+        unlink = Path.unlink
+
+        def fail_unlink(path, *args, **kwargs):
+            if path == previous and previous.exists():
+                raise OSError("cleanup failed")
+            unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", fail_unlink):
+            stats = xmltv.assemble([], {}, [], out_xml, out_gz, not_before=None, not_after=None)
+        self.assertEqual(stats.size_bytes, out_xml.stat().st_size)
+        self.assertEqual(stats.gz_size_bytes, out_gz.stat().st_size)
+
     def test_routes_rename_dedupe_and_window(self):
         frag1 = self.dir / "1.xml"
         frag1.write_text(
