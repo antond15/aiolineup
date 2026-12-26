@@ -1013,8 +1013,11 @@ class Engine:
         if not self.db.one(
             "SELECT 1 FROM sources WHERE id = ? AND created_at = ?", (sid, src["created_at"])
         ):
-            self.raw_path(sid).unlink(missing_ok=True)
-            self.fragment_path(sid).unlink(missing_ok=True)
+            for path in (self.raw_path(sid), self.fragment_path(sid)):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    log.warning("could not remove stale guide file %s: %s", path, exc)
             raise _SourceReplaced
 
     def _cleanup_tmp(self, sid: int) -> None:

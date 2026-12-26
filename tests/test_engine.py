@@ -1468,8 +1468,15 @@ class EngineTests(unittest.TestCase):
 
     def test_guide_swaps_remove_files_if_the_source_id_was_reused(self):
         real_replace = engine_mod.os.replace
-        for sid, (build, fail) in enumerate(((False, False), (False, True), (True, False)), 3):
-            with self.subTest(build=build, fail=fail):
+        cases = (
+            (False, False, False),
+            (False, True, False),
+            (True, False, False),
+            (False, False, True),
+        )
+        unlink = Path.unlink
+        for sid, (build, fail, cleanup_fails) in enumerate(cases, 3):
+            with self.subTest(build=build, fail=fail, cleanup_fails=cleanup_fails):
                 self.add_guide(sid, f"https://g/{sid}.xml.gz", 10, guide({"NBATV.us": []}))
                 self.refresh(sid)
                 raw = self.engine.raw_path(sid)
@@ -1488,18 +1495,26 @@ class EngineTests(unittest.TestCase):
                                 " VALUES (?, 'xmltv', 'New', ?, ?)",
                                 (sid, src["url"], src["created_at"] + 1),
                             )
-                        raw.unlink(missing_ok=True)
-                        fragment.unlink(missing_ok=True)
+                        unlink(raw, missing_ok=True)
+                        unlink(fragment, missing_ok=True)
                     real_replace(a, b)
                     if fail and b == fragment:
                         raise OSError("second swap failed")
 
-                with mock.patch.object(engine_mod.os, "replace", reuse_id_then_swap):
+                def maybe_fail_unlink(path, *args, raw=raw, cleanup_fails=cleanup_fails, **kwargs):
+                    if cleanup_fails and path == raw:
+                        raise OSError("raw cleanup failed")
+                    unlink(path, *args, **kwargs)
+
+                with (
+                    mock.patch.object(engine_mod.os, "replace", reuse_id_then_swap),
+                    mock.patch.object(Path, "unlink", maybe_fail_unlink),
+                ):
                     if build:
                         self.engine.build_epg(force_scan=True)
                     else:
                         self.assertFalse(self.engine.refresh_xmltv(src))
-                self.assertFalse(raw.exists())
+                self.assertEqual(raw.exists(), cleanup_fails)
                 self.assertFalse(fragment.exists())
 
     def test_guide_window_gap_falls_back_and_is_reported_in_diagnostics(self):
