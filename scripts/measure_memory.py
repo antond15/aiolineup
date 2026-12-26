@@ -46,7 +46,7 @@ def measure_playlist(playlist: Path) -> None:
 
         def local_copy(url, dest, **kwargs):
             shutil.copyfile(playlist, dest)
-            return fetch.FetchResult(url, None, None, playlist.stat().st_size)
+            return fetch.FetchResult(None, None, playlist.stat().st_size)
 
         fetch.download_to_file = local_copy
         # The cap applies to the expanded text, so count that, one chunk at a time.

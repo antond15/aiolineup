@@ -15,7 +15,7 @@ MiB = 1024 * 1024
 log = logging.getLogger("aiolineup")
 
 
-def _int(name: str, default: int, minimum: int = 0) -> int:
+def _int(name: str, default: int, minimum: int) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
@@ -28,10 +28,8 @@ def _int(name: str, default: int, minimum: int = 0) -> int:
     return value
 
 
-def _bool(name: str, default: bool) -> bool:
+def _bool(name: str) -> bool:
     raw = os.environ.get(name, "").strip().lower()
-    if not raw:
-        return default
     return raw in {"1", "true", "yes", "on"}
 
 
@@ -65,7 +63,7 @@ class Config:
         return self.data_dir / "output"
 
 
-def _persistent_secret(path: Path, nbytes: int = 32) -> str:
+def _persistent_secret(path: Path) -> str:
     """Read a generated secret from the data volume, creating it on first start."""
     try:
         value = path.read_text().strip()
@@ -73,7 +71,7 @@ def _persistent_secret(path: Path, nbytes: int = 32) -> str:
             return value
     except FileNotFoundError:
         pass
-    value = secrets.token_hex(nbytes)
+    value = secrets.token_hex(32)
     tmp = path.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
@@ -111,8 +109,8 @@ def load() -> Config:
         m3u_max_bytes=_int("M3U_MAX_MB", 20, 1) * MiB,
         epg_max_download_bytes=_int("EPG_MAX_DOWNLOAD_MB", 200, 1) * MiB,
         epg_max_decompressed_bytes=_int("EPG_MAX_DECOMPRESSED_MB", 1024, 1) * MiB,
-        allow_private_sources=_bool("ALLOW_PRIVATE_SOURCES", False),
-        secure_cookies=None if secure in {"", "auto"} else secure in {"1", "true", "yes", "on"},
+        allow_private_sources=_bool("ALLOW_PRIVATE_SOURCES"),
+        secure_cookies=None if secure in {"", "auto"} else _bool("SECURE_COOKIES"),
     )
 
 

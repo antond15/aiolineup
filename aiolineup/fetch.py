@@ -46,7 +46,6 @@ class NotModified(Exception):
 
 @dataclass
 class FetchResult:
-    url: str  # final URL after redirects
     etag: str | None
     last_modified: str | None
     size: int
@@ -370,7 +369,6 @@ def _follow(
                     )
                 sink(chunk)
             return FetchResult(
-                url=url,
                 etag=resp.getheader("ETag"),
                 last_modified=resp.getheader("Last-Modified"),
                 size=total,

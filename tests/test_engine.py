@@ -37,7 +37,7 @@ class FakeUpstream:
     def download_to_file(self, url, dest, **kw):
         data = self._get(url, kw.get("etag"))
         Path(dest).write_bytes(data)
-        return fetch.FetchResult(url, f'"{hash(data)}"', None, len(data))
+        return fetch.FetchResult(f'"{hash(data)}"', None, len(data))
 
     def __enter__(self):
         self._patches = [

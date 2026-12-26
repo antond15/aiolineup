@@ -71,7 +71,6 @@ class BackupError(ValueError):
 @dataclass
 class Backup:
     exported_at: str
-    app_version: str
     # Rows are tuples in the column order of _SECTIONS (a dict per row costs far more memory).
     sources: list[tuple]
     selections: list[tuple]
@@ -84,7 +83,6 @@ class Backup:
     def summary(self) -> dict:
         return {
             "exported_at": self.exported_at,
-            "app_version": self.app_version,
             "counts": {
                 "sources": len(self.sources),
                 "channels": len(self.selections),
@@ -342,7 +340,6 @@ def check(doc: dict) -> Backup:
             raise BackupError(f"settings.{key}: {exc}") from None
     return Backup(
         exported_at=exported_at,
-        app_version=app_version,
         sources=sources,
         selections=selections,
         categories=categories,
