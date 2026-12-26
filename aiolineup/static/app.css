@@ -59,7 +59,7 @@ button.small { min-height: 30px; padding: 0 10px; font-size: 12px; }
 input, select { background: var(--bg); border: 1px solid var(--control); border-radius: var(--radius-sm); padding: 0 12px; min-height: var(--tap); min-width: 0; }
 /* A drawn chevron replaces the native one so it keeps the same inset as the text. */
 select { appearance: none; padding-right: 36px; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239a9ba3' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 12px center / 16px 16px; text-overflow: ellipsis; }
-input:hover, select:hover { border-color: var(--border-strong); }
+input:hover, select:hover { border-color: var(--muted); }
 input::placeholder { color: #868791; }
 .seg button:focus-visible { outline-offset: -2px; }
 :is(input, select, button, a, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -140,7 +140,7 @@ label.chk { display: inline-flex; align-items: center; gap: 10px; min-height: va
 .pn-chips { list-style: none; margin: 0; padding: 0; display: contents; }
 /* Category picker: the chips and the typing field share one input-looking box. */
 .catbox { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 6px; min-height: var(--tap); background: var(--bg); border: 1px solid var(--control); border-radius: var(--radius-sm); cursor: text; }
-.catbox:hover { border-color: var(--border-strong); }
+.catbox:hover { border-color: var(--muted); }
 .catbox:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .catbox .chip { border-radius: var(--radius-sm); gap: 2px; padding: 0 2px 0 8px; }
 .catbox .chip:not(:has(button)) { padding-right: 8px; }
@@ -372,9 +372,6 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
   .rt .url-cell { max-width: none; }
   .rt .empty { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 28px 16px; }
   .rt tbody tr:has(> .empty) { display: block; border: 0; padding: 0; background: none; }
-  .chip { min-height: var(--tap); }
-  .chip button { min-height: var(--tap); width: var(--tap); }
-
   /* channel card */
   .rt-ch tbody tr { display: grid; grid-template-columns: 44px 44px minmax(0, 1fr); grid-template-areas: "cb logo name" "streams streams epg"; gap: 2px 0; align-items: start; padding: 10px 12px 4px; }
   .rt-ch .c-cb { grid-area: cb; width: auto; } .rt-ch .c-logo { grid-area: logo; width: auto; }
@@ -393,9 +390,7 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
   .rt-src tbody tr:not(.edit) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 0; align-items: start; }
   .rt-src .c-name { grid-column: 1 / -1; grid-row: 1; min-width: 0; padding-right: 112px; } /* room for the toggle laid over it */
   .rt-src .c-on { grid-column: 1 / -1; grid-row: 1; justify-self: end; }
-  .rt-src .c-on .chk { min-height: 0; }
   .rt-src :is(.c-status, .c-prio, .c-items, .c-used, .c-size) { min-width: 0; padding-right: 8px; white-space: nowrap; }
-  .rt-src .c-status .state { min-height: 22px; }
   .rt-src .c-act { grid-column: 1 / -1; }
   .rt-src .row-actions { display: grid; grid-template-columns: repeat(3, 1fr); }
   .rt-src .row-actions button.icon { width: auto; }
@@ -406,7 +401,6 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
   /* my channels: the channel panel is a modal bottom sheet */
   .rt .state { white-space: normal; align-items: flex-start; overflow-wrap: anywhere; }
   .rt .state .ico { margin-top: 2px; }
-  button.small { min-height: 44px; }
   .lineup-row { min-height: var(--tap); }
   .filterbar .seg { display: flex; width: 100%; }
   .filterbar .seg button { flex: 1 1 auto; min-width: 0; padding: 0 4px; font-size: 13px; }
@@ -425,3 +419,11 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
 }
 
 @media (pointer: coarse) { :root { --tap: 44px; } }
+
+/* Touch targets the base rules make smaller, on a phone and on any coarse pointer. */
+@media (max-width: 759.98px), (pointer: coarse) {
+  button.small, .chip, .chip button, .pn-sec .field-head button.link { min-height: var(--tap); }
+  .chip button { width: var(--tap); }
+  .state.tipper, .rt .state.tipper { min-width: var(--tap); min-height: var(--tap); align-items: center; }
+  .state.tipper .ico { margin-top: 0; }
+}

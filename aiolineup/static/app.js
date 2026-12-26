@@ -26,14 +26,16 @@ function fill(el, ...children) {
   el.replaceChildren(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
 }
 
-// Icons come from one same-origin sprite (static/icons.svg).
+// Icons come from one same-origin sprite (static/icons.svg). The server versions its URL in
+// the page, so the URL is read from there.
+const SPRITE = $(".nav use")?.getAttribute("href").split("#")[0] || "/static/icons.svg";
 function icon(name, cls = "") {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("class", `ico ${cls}`.trim());
   svg.setAttribute("aria-hidden", "true");
   const use = document.createElementNS(ns, "use");
-  use.setAttribute("href", `/static/icons.svg#i-${name}`);
+  use.setAttribute("href", `${SPRITE}#i-${name}`);
   svg.append(use);
   return svg;
 }
@@ -48,10 +50,12 @@ async function api(method, path, body, raw) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = raw !== undefined ? raw : JSON.stringify(body);
   }
-  const res = await fetch("/api" + path, opts);
+  let res;
+  try { res = await fetch("/api" + path, opts); } catch (e) { showApp(); throw e; }
   let data = {};
   try { data = await res.json(); } catch { /* empty */ }
   if (res.status === 401 && path !== "/login") { showLogin(); throw new ApiError("Login required."); }
+  if (path !== "/login") showApp();
   if (!res.ok) throw new ApiError(data.error || `HTTP ${res.status}`);
   return data;
 }
@@ -126,8 +130,41 @@ function setJob(job) {
   el.classList.toggle("busy", !!job);
 }
 
-function showLogin() {
+// Add channels and Settings have no data poll: they ask for the job only while one runs.
+function watchJob(main, job) {
+  if (!main.isConnected) return;
+  setJob(job);
   clearInterval(pollTimer);
+  if (job) poll(main, async () => watchJob(main, (await api("GET", "/settings")).job));
+}
+// A job queued by a save or an import starts a moment after the reply.
+const recheckJob = (main) => setTimeout(async () => {
+  if (main.isConnected) await api("GET", "/settings").then((d) => watchJob(main, d.job)).catch(() => {});
+}, 1500);
+
+// What the current view has to undo when it is left or the session ends.
+const leaving = [];
+function leave() {
+  clearInterval(pollTimer);
+  for (const undo of leaving.splice(0)) undo();
+}
+// Each visit renders into a new <main>, so a page still loading after the user moved on, or
+// after the session ended, writes into a detached element and registers nothing.
+function freshMain() {
+  const old = $("#main");
+  const main = old.cloneNode(false);
+  old.replaceWith(main);
+  return main;
+}
+
+// The app shows with the first reply that is not a 401, never over the login form.
+function showApp() {
+  if ($("#login").hidden) $("#app").hidden = false;
+}
+
+function showLogin() {
+  leave();
+  freshMain();
   $("#app").hidden = true;
   $("#login").hidden = false;
   $("#login input[name=username]").focus();
@@ -147,7 +184,7 @@ $("#login").addEventListener("submit", async (e) => {
 
 const views = {};
 function route() {
-  clearInterval(pollTimer);
+  leave();
   const m = location.hash.match(/^#\/(\w+)(?:\/(\w+))?/) || [];
   const name = m[1] || "overview";
   if (name === "epg") { location.replace("#/channels"); return; } // the guide page became My channels
@@ -157,13 +194,8 @@ function route() {
     a.classList.toggle("active", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
-  $("#app").hidden = false;
-  // Each visit renders into a new <main>, so a page still loading after the
-  // user moved on writes into a detached element instead of the current page.
-  const old = $("#main");
-  const main = old.cloneNode(false);
+  const main = freshMain();
   main.append(loading());
-  old.replaceWith(main);
   window.scrollTo(0, 0);
   view(main, m[2]).catch((e) => {
     if (!main.isConnected) return;
@@ -210,7 +242,8 @@ views.overview = async (main) => {
 
   function draw(d) {
     const enabled = d.sources.filter((s) => s.enabled);
-    const lastOk = Math.max(0, ...d.sources.map((s) => s.last_success || 0));
+    const lastOk = Math.max(0, ...enabled.map((s) => s.last_success || 0));
+    const waiting = enabled.filter((s) => !s.last_success).length;
     const errors = d.sources.filter((s) => s.enabled && s.last_error && !(s.last_success > s.last_attempt - 1 && s.last_error.startsWith("Skipped")));
     const epg = d.epg || {};
     const refreshBtn = btn("refresh", "Refresh all", { onclick: refreshAll });
@@ -228,9 +261,13 @@ views.overview = async (main) => {
       health = h("section", { class: "health", "aria-label": "Health" },
         h("div", { class: "msg" }, icon("minus"), h("span", { text: "No sources yet. Add an M3U playlist to get started." })),
         h("a", { class: "btn primary", href: "#/sources", text: "Add a source" }));
+    } else if (!enabled.length || waiting) {
+      health = h("section", { class: "health", "aria-label": "Health" },
+        h("div", { class: "msg" }, icon("minus"), h("span", { text: enabled.length ? `Waiting for the first refresh of ${waiting} source${waiting === 1 ? "" : "s"}` : "All sources are off." })),
+        enabled.length ? h("div", { class: "actions" }, refreshBtn) : null);
     } else {
       health = h("section", { class: "health ok", "aria-label": "Health" },
-        h("div", { class: "msg" }, icon("check"), h("span", { text: lastOk ? `Feeds up to date · refreshed ${fmtAgo(lastOk)}` : "Waiting for the first refresh" })),
+        h("div", { class: "msg" }, icon("check"), h("span", { text: `Feeds up to date · refreshed ${fmtAgo(lastOk)}` })),
         h("div", { class: "actions" }, refreshBtn));
     }
     fill(main,
@@ -278,6 +315,8 @@ const chState = { ...chDefaults };
 
 views.add = async (main) => {
   let offset = 0, total = 0, sources = [];
+  let missing = 0, selectedCount = 0;
+  let latest = 0, stale = false; // only the newest list request is used; stale: the list awaits new filters
   const tbody = h("tbody");
   const summary = h("div", { class: "summary" });
   const more = h("div", { class: "more" });
@@ -286,6 +325,7 @@ views.add = async (main) => {
   const segs = [];
 
   try { sources = (await api("GET", "/sources")).sources.filter((s) => s.kind === "m3u"); } catch (e) { fail(e); }
+  if (!main.isConnected) return; // left, or signed out, while the sources loaded
 
   const search = h("input", { type: "search", placeholder: "Search name or tvg-id", "aria-label": "Search channels by name or tvg-id", value: chState.q,
     oninput: debounce((e) => { chState.q = e.target.value; load(true); }, 250) });
@@ -354,10 +394,8 @@ views.add = async (main) => {
   syncControls();
 
   const onKey = (e) => { if (e.key === "/" && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) { e.preventDefault(); search.focus(); } };
-  if (main.isConnected) { // the user may have left while the sources loaded
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("hashchange", () => document.removeEventListener("keydown", onKey), { once: true });
-  }
+  document.addEventListener("keydown", onKey);
+  leaving.push(() => document.removeEventListener("keydown", onKey));
 
   const params = () => new URLSearchParams(Object.entries(chState).filter(([, v]) => v)).toString();
 
@@ -376,11 +414,20 @@ views.add = async (main) => {
   const renderMore = () => more.replaceChildren(offset < total ? h("button", { onclick: () => load(false), text: `Load more (${total - offset} remaining)` }) : "");
 
   async function load(reset) {
-    if (reset) offset = 0;
-    const d = await api("GET", `/channels?${params()}&offset=${offset}&limit=100`).catch(fail);
-    if (!d) return;
+    const mine = ++latest;
+    stale = stale || reset;
+    const fresh = stale, at = fresh ? 0 : offset;
+    const button = more.querySelector("button");
+    if (button) button.disabled = true;
+    const d = await api("GET", `/channels?${params()}&offset=${at}&limit=100`).catch(fail);
+    if (mine !== latest) return;
+    if (!d) return renderMore();
+    stale = false;
+    offset = at;
     total = d.total;
-    if (reset) {
+    watchJob(main, d.job);
+    if (fresh) {
+      missing = d.missing.length;
       tbody.replaceChildren();
       fillFacets(d.facets);
       for (const m of d.missing) tbody.append(missingRow(m));
@@ -393,29 +440,39 @@ views.add = async (main) => {
   }
 
   function renderSummary(selected) {
+    selectedCount = selected;
     const filtered = Object.entries(chState).some(([k, v]) => v && !(k === "status" && v === "all"));
+    const removable = total + missing; // a bulk deselect takes the missing rows too
     fill(summary,
       h("span", {}, h("b", { text: fmtNum(total) }), filtered ? " matching" : " channels"),
       h("span", {}, h("b", { text: fmtNum(selected) }), " selected"),
       h("span", { class: "spacer" }),
       filtered && total ? btn("plus", `Select all ${total} matching`, { onclick: () => bulk("select") }) : null,
-      filtered && total ? btn("minus", `Deselect all ${total} matching`, { onclick: () => bulk("deselect") }) : null,
+      filtered && removable ? btn("minus", `Deselect all ${removable} matching`, { onclick: () => bulk("deselect") }) : null,
     );
   }
 
   async function bulk(action) {
-    if (total > 100 && !confirm(`${action === "select" ? "Select" : "Deselect"} ${total} channels?`)) return;
+    const count = action === "select" ? total : total + missing;
+    if (count > 100 && !confirm(`${action === "select" ? "Select" : "Deselect"} ${count} channels?`)) return;
     const d = await api("POST", "/selection", { filter: chState, action }).catch(fail);
     if (d) { toast(`${d.changed} channel(s) ${action}ed`); load(true); }
   }
 
   async function toggle(it, tr, cb) {
-    const want = cb.checked;
+    const want = cb.checked, focused = document.activeElement === cb;
+    cb.disabled = true;
     try {
       const d = await api("POST", "/selection", want ? { select: [it.key] } : { deselect: [it.key] });
+      if (want && !d.changed) { // a refresh removed it since the list loaded
+        cb.checked = false;
+        toast("That channel is no longer available.", 4000);
+        return load(true);
+      }
       it.selected = want;
       it.number = null;
       tr.classList.toggle("selected", want);
+      fill(tr.querySelector(".c-epg"), epgCell(it));
       renderSummary(d.selected);
       // A new selection gets the next free number; show it on the row.
       if (want) {
@@ -424,7 +481,14 @@ views.add = async (main) => {
       }
       numberTag(tr, it);
     } catch (e) { cb.checked = !want; fail(e); }
+    finally {
+      cb.disabled = false;
+      if (focused && document.activeElement === document.body) cb.focus(); // disabling dropped it
+    }
   }
+
+  const epgCell = (it) => it.epg ? state("ok", "Guide", `${it.epg.epg_id} (${it.epg.programmes} programmes)`)
+    : it.selected ? state("warn", "No guide") : h("span", { class: "muted", text: "–" });
 
   // The channel number of a selected row, a small tag under the name.
   function numberTag(tr, it) {
@@ -439,14 +503,12 @@ views.add = async (main) => {
     cb.addEventListener("change", () => toggle(it, tr, cb));
     // Tapping anywhere on the row toggles it, except the controls inside it.
     tr.addEventListener("click", (e) => {
-      if (e.target.closest("button, input, a") || String(getSelection()).length) return;
+      if (cb.disabled || e.target.closest("button, input, a") || String(getSelection()).length) return;
       cb.checked = !cb.checked;
       toggle(it, tr, cb);
     });
     const logo = it.logo ? h("img", { class: "logo", src: it.logo, loading: "lazy", referrerpolicy: "no-referrer", alt: "", onerror: (e) => e.target.remove() }) : "";
     const streamsText = h("span", { class: "muted", text: `${it.streams} ${it.streams === 1 ? "stream" : "streams"}` });
-    const epg = it.epg ? state("ok", "Guide", `${it.epg.epg_id} (${it.epg.programmes} programmes)`)
-      : it.selected ? state("warn", "No guide") : h("span", { class: "muted", text: "–" });
     // Every shown category is sent to the playlist; an own list says it was edited.
     const catTags = [...it.categories.map((c) => h("span", { class: "tag", text: c })),
       it.category_edited ? h("span", { class: "tag edited", text: "edited" }) : null].filter(Boolean);
@@ -462,7 +524,7 @@ views.add = async (main) => {
       tagCell("c-tags", "Country / language", plainTags),
       tagCell("c-cats hide-md", "Categories", catTags),
       h("td", { class: "c-streams" }, streamsText),
-      h("td", { class: "c-epg" }, epg),
+      h("td", { class: "c-epg" }, epgCell(it)),
     );
     numberTag(tr, it);
     return tr;
@@ -474,7 +536,13 @@ views.add = async (main) => {
       h("td", { class: "c-cb" }, cb),
       h("td", { colspan: 6 }, h("div", { class: "chname", text: m.name }), h("span", { class: "tag miss", text: "Missing from all enabled sources. Kept selected, returns automatically." })));
     cb.addEventListener("change", async () => {
-      try { await api("POST", "/selection", { deselect: [m.key] }); tr.remove(); } catch (e) { cb.checked = true; fail(e); }
+      cb.disabled = true;
+      try {
+        const d = await api("POST", "/selection", { deselect: [m.key] });
+        if (tr.isConnected) missing--; // a reload meanwhile has counted again
+        tr.remove();
+        renderSummary(d.selected ?? selectedCount);
+      } catch (e) { cb.checked = true; cb.disabled = false; fail(e); }
     });
     return tr;
   }
@@ -598,6 +666,10 @@ views.sources = async (main, targetId) => {
 const epgState = { filter: "all", q: "" };
 const MAX_STREAMS = 8; // AIOStreams offers the first 8 distinct URLs of a channel
 const MAX_CATEGORIES = 8; // and keeps the first 8 group-title parts
+// Upper then lower case is close to the server's casefold: "Fußball" equals "FUSSBALL".
+const foldCase = (s) => s.toUpperCase().toLowerCase();
+// Search ignores accents too, as the server's search does.
+const fold = (s) => foldCase(s.normalize("NFKD").replace(/\p{M}+/gu, ""));
 const epgClock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const epgNow = (n) => n ? `${epgClock.format(n.start * 1000)}–${epgClock.format(n.stop * 1000)} ${n.title || ""}`.trim() : null;
 
@@ -621,6 +693,8 @@ views.channels = async (main) => {
   let data = null, lastJson = "", openKey = null, panelSeq = 0;
   let panelNumber = null; // set while a panel is open: shows a number saved from the row
   let panelState = null; // while a panel is open: whether it has unsaved overrides, and the channel's name
+  let panelSync = null; // while a panel is open: redraws what a refresh changed
+  let metaStale = false; // the catalogue may have changed since loadMeta
   let meta = new Map(); // selected channel key -> logo and category from /api/channels
   let categories = []; // category suggestions for the panel's field
 
@@ -703,8 +777,12 @@ views.channels = async (main) => {
     });
     const active = document.activeElement?.dataset;
     const keep = active?.key, keepNum = active?.numkey;
-    const q = epgState.q.trim().toLowerCase();
-    const list = (epgState.filter === "all" ? all : g[epgState.filter] || []).filter((c) => !q || String(c.number) === q || [c.name, c.out_id, c.tvg_id].some((s) => (s || "").toLowerCase().includes(q)));
+    const q = epgState.q.trim(), terms = fold(q).split(/\s+/);
+    const matches = (c) => {
+      const text = fold([c.name, c.out_id, c.tvg_id].join(" "));
+      return String(c.number) === q || terms.every((t) => text.includes(t));
+    };
+    const list = (epgState.filter === "all" ? all : g[epgState.filter] || []).filter((c) => !q || matches(c));
     fill(rows, list.length ? list.map(lineRow)
       : h("div", { class: "empty" }, !all.length ? ["No channels yet. Pick some on ", h("a", { href: "#/add", text: "Add channels" }), "."] : "No channels here."));
     if (keep) rowFor(keep)?.focus();
@@ -856,7 +934,7 @@ views.channels = async (main) => {
     if (view === "chosen") run();
   }
   // What the open guide section shows: it is redrawn when this changes, not on every poll.
-  const guideSig = (c) => JSON.stringify([c.mapping, c.coverage && [c.coverage.epg_id, c.coverage.now && c.coverage.now.start], rebuilding(c), c.diagnosis && c.diagnosis.suggestions.map((s) => [s.source_id, s.epg_id, s.now && s.now.start]), c.diagnosis && c.diagnosis.found.map((f) => f.usable)]);
+  const guideSig = (c) => JSON.stringify([c.mapping, c.mapping_source, c.coverage && [c.coverage.epg_id, c.coverage.source, c.coverage.now],rebuilding(c), c.diagnosis && c.diagnosis.suggestions.map((s) => [s.source_id, s.epg_id, s.now && s.now.start]), c.diagnosis && c.diagnosis.found.map((f) => f.usable)]);
 
   // The panel: one channel, saved field by field. Sections are separate boxes so a save
   // redraws only its own section and keyboard focus stays where it was.
@@ -867,7 +945,9 @@ views.channels = async (main) => {
     if (!det || mine !== panelSeq) return;
     openKey = c.key;
     const m = () => meta.get(c.key);
-    const live = !!c.available;
+    let live = !!c.available;
+    let drawn = ""; // the catalogue data the Overrides section was drawn from
+    const shape = () => JSON.stringify(m() ? [m().name, m().logo, m().source_logo, m().categories, m().source_categories, m().category_edited] : null);
     const title = h("h2", { id: "lineup-pn-title", text: det.name || c.name });
     const sec = (id, ...kids) => h("section", { class: "pn-sec", id }, ...kids);
     const num = sec("pn-number"), edit = sec("pn-edit"), streams = sec("pn-streams"), guide = sec("pn-guide");
@@ -903,6 +983,7 @@ views.channels = async (main) => {
     // channel's own list once the admin changes it.
     const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
     function renderOverrides() {
+      drawn = shape();
       const m1 = m();
       const known = live && !!m1; // without the channel's categories, nothing is shown or sent for them
       const sv = m1 ? { own: !!m1.category_edited, list: m1.categories || [] } : { own: false, list: [] };
@@ -913,7 +994,8 @@ views.channels = async (main) => {
       const logo = h("input", { type: "url", id: "pn-logo", maxlength: 2048, value: savedLogo, placeholder: det.source_logo || "https://…", autocomplete: "off" });
       const unsaved = h("span", { class: "muted small", role: "status" });
       const catsDirty = () => known && (cats.own !== sv.own || (cats.own && !sameList(cats.list, sv.list)));
-      overridesDirty = () => name.value.trim() !== savedName || logo.value.trim() !== savedLogo || catsDirty();
+      // Text typed in the category field but not added yet is unsaved too.
+      overridesDirty = () => name.value.trim() !== savedName || logo.value.trim() !== savedLogo || catsDirty() || !!input.value.trim();
       const sync = () => { unsaved.textContent = overridesDirty() ? "Unsaved changes" : ""; };
 
       // Category picker: chips and the typing field share one input-looking box.
@@ -928,6 +1010,7 @@ views.channels = async (main) => {
         fill(chipList, cats.list.map((v, i) => h("li", { class: `chip${cats.own ? "" : " src"}` }, h("span", { text: v }),
           last ? null : btn("x", null, { "aria-label": `Remove category ${v}`, title: "Remove", "data-i": String(i), onclick: () => remove(v, i) }))));
         input.disabled = full;
+        if (full) input.value = "";
         input.placeholder = full ? `${MAX_CATEGORIES} categories, the most` : "Type or pick a category";
         useSource.hidden = !cats.own;
         note.textContent = !cats.own && cats.list.length > MAX_CATEGORIES ? `Only the first ${MAX_CATEGORIES} are sent.` : "";
@@ -943,31 +1026,34 @@ views.channels = async (main) => {
       const change = (list, focusAt) => { cats = { own: true, list }; drawCats(focusAt); };
       const add = () => {
         const v = input.value.trim();
-        if (!v) return;
-        if (/[;|"]/.test(v)) return toast("A category cannot contain ; | or \".", 4000);
-        if (base().some((x) => x.toLowerCase() === v.toLowerCase())) { toast("This channel already has that category.", 4000); return input.select(); }
+        if (!v) return true;
+        if (/[;|"]/.test(v)) { toast("A category cannot contain ; | or \".", 4000); return false; }
+        if (base().some((x) => foldCase(x) === foldCase(v))) { toast("This channel already has that category.", 4000); input.select(); return false; }
         input.value = "";
         change([...base(), v], -1);
+        return true;
       };
       // By name: an unedited channel's chips can list more than the 8 that are sent.
-      const remove = (v, i) => { const next = base().filter((x) => x.toLowerCase() !== v.toLowerCase()); if (next.length) change(next, i); };
+      const remove = (v, i) => { const next = base().filter((x) => foldCase(x) !== foldCase(v)); if (next.length) change(next, i); };
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") { e.preventDefault(); add(); }
         else if (e.key === "Backspace" && !input.value && cats.list.length > 1) { e.preventDefault(); remove(cats.list[cats.list.length - 1], cats.list.length - 1); }
       });
       // Picking a suggestion from the list adds it; typing waits for Enter.
-      input.addEventListener("input", (e) => { if ((!e.inputType || e.inputType === "insertReplacementText") && categories.includes(input.value)) add(); });
+      input.addEventListener("input", (e) => { if ((!e.inputType || e.inputType === "insertReplacementText") && categories.includes(input.value)) add(); sync(); });
       const box = h("div", { class: "catbox", onclick: (e) => { if (e.target === box || e.target === chipList) input.focus(); } }, chipList, input);
 
       const save = btn(null, "Save", { class: "primary", id: "pn-save", onclick: async () => {
         const lv = logo.value.trim();
         if (lv && lv !== savedLogo && !/^https:\/\//i.test(lv)) return toast("Logo must be an https:// URL.", 4000);
+        if (known && !add()) return; // a typed category is added first; an invalid one saves nothing
         const body = { key: c.key, name: name.value, logo: logo.value };
         if (known) body.categories = cats.own ? cats.list : null;
         const ctrls = [...edit.querySelectorAll("button, input")];
         lock(ctrls, true);
         let r;
-        try { r = await api("PUT", "/channel/edit", body); } catch (e) { lock(ctrls, false); return fail(e); }
+        try { r = await api("PUT", "/channel/edit", body); }
+        catch (e) { lock(ctrls, false); drawCats(); return fail(e); } // drawCats: a full field stays disabled
         Object.assign(det, { name: r.name, name_edited: r.name_edited, logo: r.logo, logo_edited: r.logo_edited });
         if (r.categories && meta.get(c.key)) Object.assign(meta.get(c.key), { categories: r.categories, feed_categories: r.feed_categories, source_categories: r.source_categories, category_edited: r.category_edited });
         title.textContent = det.name || c.name;
@@ -1046,20 +1132,36 @@ views.channels = async (main) => {
       } }));
     }
 
-    renderNumber(); renderOverrides();
-    if (live) renderStreams();
-    fill(aside,
-      h("div", { class: "pn-head" },
-        h("div", { class: "who" }, title, h("div", { class: "chid", text: c.out_id || c.tvg_id })),
-        btn("x", null, { class: "quiet", "aria-label": "Close", onclick: () => closePanel() })),
-      live ? null : h("p", { class: "banner-line" }, state("warn", "Missing from all enabled sources. Kept selected, returns automatically.")),
-      num, edit, live ? streams : null, live ? guide : null, renderFoot());
-    if (live) renderGuide(c);
+    function drawPanel() {
+      renderNumber(); renderOverrides();
+      if (live) renderStreams();
+      fill(aside,
+        h("div", { class: "pn-head" },
+          h("div", { class: "who" }, title, h("div", { class: "chid", text: c.out_id || c.tvg_id })),
+          btn("x", null, { class: "quiet", "aria-label": "Close", onclick: () => closePanel() })),
+        live ? null : h("p", { class: "banner-line" }, state("warn", "Missing from all enabled sources. Kept selected, returns automatically.")),
+        num, edit, live ? streams : null, live ? guide : null, renderFoot());
+      if (live) renderGuide(c);
+    }
+    // A refresh can change the channel while the panel is open. Unsaved edits and the
+    // focused section are left alone; a later poll tries again.
+    panelSync = async () => {
+      const now = data.channels.find((x) => x.key === c.key);
+      if (!now || overridesDirty()) return;
+      const flipped = !!now.available !== live;
+      if (!flipped && shape() === drawn) return;
+      const busy = () => document.activeElement !== aside && (flipped ? aside : edit).contains(document.activeElement);
+      if (busy()) return;
+      const again = await api("GET", `/channel?key=${encodeURIComponent(c.key)}`).catch(() => null);
+      if (!again || mine !== panelSeq || overridesDirty() || busy()) return;
+      Object.assign(det, again);
+      title.textContent = det.name || c.name;
+      if (flipped) { live = !live; drawPanel(); } else renderOverrides();
+    };
+    drawPanel();
     aside.setAttribute("aria-labelledby", "lineup-pn-title");
-    if (phone.matches) { aside.setAttribute("role", "dialog"); aside.setAttribute("aria-modal", "true"); document.documentElement.classList.add("sheet-open"); }
-    else { aside.removeAttribute("role"); aside.removeAttribute("aria-modal"); }
     aside.hidden = false;
-    backdrop.hidden = !phone.matches;
+    applyMode();
     split.classList.add("open");
     document.addEventListener("keydown", onDocKey);
     drawList();
@@ -1072,11 +1174,30 @@ views.channels = async (main) => {
   // While the sheet is modal, focus that leaves it is pulled back in.
   function onFocusIn(e) { if (phone.matches && !aside.hidden && !aside.contains(e.target)) aside.focus(); }
   document.addEventListener("focusin", onFocusIn);
-  // The panel's mode is fixed when it opens; with unsaved overrides it stays as it is unless the admin agrees.
-  const onModeChange = () => { if (openKey && confirmDiscard()) closePanel(true); }; // the panel's mode is fixed when it opens
+  // Beside the list on a wide screen, a modal sheet on a narrow one.
+  function applyMode() {
+    if (phone.matches) { aside.setAttribute("role", "dialog"); aside.setAttribute("aria-modal", "true"); }
+    else { aside.removeAttribute("role"); aside.removeAttribute("aria-modal"); }
+    document.documentElement.classList.toggle("sheet-open", phone.matches);
+    backdrop.hidden = !phone.matches;
+  }
+  // Crossing the breakpoint closes the panel; with unsaved overrides the admin may keep it,
+  // and it then takes the new mode.
+  const onModeChange = () => {
+    if (!openKey) return;
+    if (confirmDiscard()) return closePanel(true);
+    applyMode();
+    if (phone.matches && !aside.contains(document.activeElement)) aside.focus();
+  };
   phone.addEventListener("change", onModeChange);
   const teardown = () => { document.removeEventListener("keydown", onDocKey); document.documentElement.classList.remove("sheet-open"); };
-  window.addEventListener("hashchange", () => { document.removeEventListener("focusin", onFocusIn); phone.removeEventListener("change", onModeChange); }, { once: true });
+  leaving.push(() => {
+    panelSeq++; // a panel still opening stays shut
+    openKey = null;
+    teardown();
+    document.removeEventListener("focusin", onFocusIn);
+    phone.removeEventListener("change", onModeChange);
+  });
 
   // Unsaved overrides are only dropped after the admin agrees; Cancel keeps panel and edits.
   function confirmDiscard() {
@@ -1088,6 +1209,7 @@ views.channels = async (main) => {
     const key = openKey;
     openKey = null;
     panelState = null;
+    panelSync = null;
     panelSeq++;
     aside.hidden = true;
     backdrop.hidden = true;
@@ -1105,30 +1227,43 @@ views.channels = async (main) => {
     if (e.shiftKey && (document.activeElement === first || document.activeElement === aside)) { e.preventDefault(); last.focus(); }
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   });
-  window.addEventListener("hashchange", teardown, { once: true });
+
+  const lineup = (d) => JSON.stringify(d.channels.map((c) => [c.key, c.available]));
+  const typingNumber = () => {
+    const a = document.activeElement;
+    return !!a && a.classList.contains("numfield") && rows.contains(a) && a.value !== a.defaultValue;
+  };
 
   async function load(force) {
     const d = await api("GET", "/epg");
+    if (!main.isConnected) return;
     setJob(d.job);
     const json = JSON.stringify(d);
     const changed = force === true || json !== lastJson;
     if (!data) fill(main, head, top, tools, split, backdrop, catNames);
+    // A refresh or a build can bring new logos, categories or channels.
+    else if ((data.job && !d.job) || data.stats?.built_at !== d.stats?.built_at || lineup(data) !== lineup(d)) metaStale = true;
     data = d;
     // A number being typed is not replaced under the user's hands; the next poll redraws.
-    const a = document.activeElement;
-    if (a && a.classList.contains("numfield") && rows.contains(a) && a.value !== a.defaultValue) return;
+    if (typingNumber()) return;
     lastJson = json;
     // A saved row stays "rebuilding" until the build has had time to finish.
     let cleared = false;
-    for (const [k, t] of saved) if (!d.job && Date.now() - t > 7000) { saved.delete(k); cleared = true; if (k === openKey) renderGuide({ key: k }); }
+    for (const [k, t] of saved) if (!d.job && !d.epg_pending && Date.now() - t > 7000) { saved.delete(k); cleared = true; if (k === openKey) renderGuide({ key: k }); }
     if (changed || cleared) { drawTop(); drawList(); }
     const open = openKey && d.channels.find((x) => x.key === openKey);
     // Not while the admin is typing in the guide search: the next poll tries again.
     const typing = document.activeElement && $("#pn-guide")?.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
     if (open && $("#pn-guide") && !typing && guideSig(open) !== lastGuideSig) renderGuide(open);
+    if (metaStale) {
+      metaStale = false;
+      await loadMeta().then(() => { if (!typingNumber()) drawList(); }).catch(() => { metaStale = true; });
+    }
+    await panelSync?.();
   }
 
-  await loadMeta().catch(fail);
+  await loadMeta().catch((e) => { metaStale = true; fail(e); });
+  if (!main.isConnected) return;
   await load();
   poll(main, load, 4000);
 };
@@ -1180,6 +1315,7 @@ function backupPanel(main) {
       // Imported: never offer the replace again, even if showing the new settings fails.
       toast(`Backup imported. Refreshing ${done.refreshing} ${done.refreshing === 1 ? "source" : "sources"}…`);
       try { await views.settings(main); } catch (err) { fail(err); }
+      recheckJob(main);
     } });
     const cancel = btn(null, "Cancel", { onclick: () => { review.hidden = true; fill(review); } });
     buttons.push(replace, cancel);
@@ -1208,6 +1344,7 @@ function backupPanel(main) {
 views.settings = async (main) => {
   const d = await api("GET", "/settings");
   const s = d.settings, env = d.env;
+  watchJob(main, d.job);
   const f = {
     epg_days: h("input", { id: "f-days", type: "number", min: 0, max: 60, value: s.epg_days }),
     epg_past_hours: h("input", { id: "f-past", type: "number", min: 0, max: 168, value: s.epg_past_hours }),
@@ -1215,6 +1352,8 @@ views.settings = async (main) => {
     metadata_url: h("input", { id: "f-meta", type: "url", value: s.metadata_url }),
     playlist_epg_header: h("input", { type: "checkbox", checked: s.playlist_epg_header }),
   };
+  // Without PUBLIC_URL nothing is advertised, so the box can only be switched off.
+  f.playlist_epg_header.disabled = !env.public_url && !s.playlist_epg_header;
   const field = (label, input, hint, id) => h("div", { class: "field" }, h("label", { for: id, text: label }), input, hint ? h("p", { class: "hint", text: hint }) : null);
   const check = (label, input, hint) => h("div", { class: "field" }, h("label", { class: "chk" }, input, h("span", { text: label })), hint ? h("p", { class: "hint", text: hint }) : null);
   fill(main,
@@ -1229,6 +1368,8 @@ views.settings = async (main) => {
             playlist_epg_header: f.playlist_epg_header.checked,
           });
           toast("Saved");
+          f.playlist_epg_header.disabled = !env.public_url && !f.playlist_epg_header.checked;
+          recheckJob(main);
         } catch (err) { fail(err); }
       } },
         h("div", { class: "settings" },

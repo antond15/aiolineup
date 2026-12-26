@@ -291,6 +291,7 @@ class WebTests(WebCase):
         self.assertRegex(page, r'/static/app\.css\?v=[0-9a-f]{10}"')
         self.assertRegex(page, r'/static/app\.js\?v=[0-9a-f]{10}"')
         self.assertRegex(page, r'/static/icon\.svg\?v=[0-9a-f]{10}"')
+        self.assertRegex(page, r'/static/icons\.svg\?v=[0-9a-f]{10}#i-overview"')
         resp, _ = self.request("GET", "/static/app.css?v=abc")
         self.assertEqual(resp.status, 200)
         for path in (
@@ -447,6 +448,14 @@ class WebApiTests(WebCase):
             "PUT", "/api/channel/edit", {"key": "id:a1", "categories": ["X"]}, {}, self.cookie
         )
         self.assertIn(resp.status, (400, 403))
+
+    def test_channels_and_settings_report_the_running_job(self):
+        for path in ("/api/channels", "/api/settings"):
+            _, out = self.call("GET", path)
+            self.assertIsNone(out["job"], path)
+            with mock.patch.object(self.env.engine, "current_job", "Refreshing A"):
+                _, out = self.call("GET", path)
+            self.assertEqual(out["job"], "Refreshing A", path)
 
     def test_bulk_deselect_treats_missing_channels_as_name_only(self):
         with self.env.db.conn() as c:

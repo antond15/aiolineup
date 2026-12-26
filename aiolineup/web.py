@@ -35,7 +35,8 @@ def _version_assets(html: bytes) -> bytes:
     for name in ("app.css", "app.js", "icons.svg", "icon.svg"):
         digest.update((STATIC_DIR / name).read_bytes())
     version = digest.hexdigest()[:10].encode()
-    return re.sub(rb'(/static/[a-z0-9_-]+\.(?:css|js|svg))"', rb"\1?v=" + version + b'"', html)
+    # The sprite's URLs carry a #symbol after the file name, so the version goes before it.
+    return re.sub(rb'(/static/[a-z0-9_-]+\.(?:css|js|svg))(?=["#])', rb"\1?v=" + version, html)
 
 
 SESSION_COOKIE = "aiolineup_session"
@@ -557,6 +558,7 @@ class Handler(BaseHTTPRequestHandler):
                 "offset": offset,
                 "available": len(catalog),
                 "selected": len(selected),
+                "job": self.app.engine.current_job,
                 "missing": missing if offset == 0 else [],
                 "items": [
                     {
@@ -1012,6 +1014,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(
             {
                 "settings": self.app.db.settings(),
+                "job": self.app.engine.current_job,
                 "env": {
                     "refresh_seconds": cfg.refresh_seconds,
                     "request_timeout": cfg.request_timeout,
