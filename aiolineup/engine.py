@@ -1029,7 +1029,7 @@ class Engine:
         streams = 0
         written: set[str] = set()
         tmp = self.playlist_path.with_name("playlist.m3u.tmp")
-        with open(tmp, "w", encoding="utf-8", newline="\n") as out:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as out, self.db.snapshot():
             out.write(header + "\n")
             for ch in selected:
                 for _, row, on in self.channel_streams(ch.key, prefs.get(ch.key, {})):

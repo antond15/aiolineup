@@ -2,6 +2,7 @@ import functools
 import io
 import json
 import sqlite3
+import threading
 import time
 import tracemalloc
 import unittest
@@ -277,6 +278,33 @@ class EngineTests(unittest.TestCase):
         epg.assert_not_called()
         rp.assert_called_once_with()
         re_.assert_called_once_with()
+
+    def test_playlist_never_mixes_two_states_of_a_source(self):
+        self.up.content["https://b/b.m3u"] = (
+            b'#EXTM3U\n#EXTINF:-1 tvg-id="p.us",P\nhttp://b/p\n#EXTINF:-1 tvg-id="q.us",Q\nhttp://b/q\n'
+        )
+        self.refresh(2)
+        self.engine.set_selection(["id:p.us", "id:q.us"], [])
+        real, calls = self.engine.channel_streams, []
+
+        def disable():
+            with self.db.conn() as c:
+                c.execute("UPDATE sources SET enabled = 0 WHERE id = 2")
+            self.db.close()
+
+        def streams(key, prefs=None):
+            if calls:  # the source goes off after the first channel was read
+                other = threading.Thread(target=disable)
+                other.start()
+                other.join(10)
+            calls.append(key)
+            return real(key, prefs)
+
+        with mock.patch.object(self.engine, "channel_streams", streams):
+            self.engine.build_playlist()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.db.one("SELECT enabled FROM sources WHERE id = 2")[0], 0)
+        self.assertEqual(len({e.tvg_id for e in self.playlist()}), 2)
 
     def test_repeated_entries_do_not_pile_up_in_memory(self):
         url = "http://host/" + "x" * 500

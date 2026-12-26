@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -225,6 +227,17 @@ class Database:
 
     def one(self, sql: str, params: tuple | list = ()) -> sqlite3.Row | None:
         return self.conn().execute(sql, params).fetchone()
+
+    @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        """Reads inside all see the same state, whatever other threads commit. No writes."""
+        conn = self.conn()
+        conn.execute("BEGIN")
+        try:
+            yield
+        finally:
+            if conn.in_transaction:  # SQLite ends it itself on some errors
+                conn.execute("ROLLBACK")
 
     def get_kv(self, key: str, default: Any = None) -> Any:
         row = self.one("SELECT value FROM kv WHERE key = ?", (key,))
