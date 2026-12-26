@@ -424,6 +424,7 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
 @media (max-width: 759.98px), (pointer: coarse) {
   button.small, .chip, .chip button, .pn-sec .field-head button.link { min-height: var(--tap); }
   .chip button { width: var(--tap); }
+  .c-on .chk { min-width: var(--tap); }
   .state.tipper, .rt .state.tipper { min-width: var(--tap); min-height: var(--tap); align-items: center; }
   .state.tipper .ico { margin-top: 0; }
 }
