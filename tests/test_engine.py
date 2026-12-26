@@ -1547,6 +1547,38 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.epg()[1], [("NBATV.us@SD", "Preferred")])
         found = self.engine.diagnose([self.engine.catalog()[key]])[key]["found"]
         self.assertEqual([entry["usable"] for entry in found], [True, True])
+        # Without its fragment an ambiguous source cannot be checked, so it is not used.
+        self.engine.raw_path(3).unlink()
+        self.engine.fragment_path(3).unlink()
+        self.engine.build_epg()
+        self.assertEqual(self.epg()[1], [("NBATV.us@SD", "In window")])
+        self.assertEqual(self.db.get_kv("epg_gaps"), {"3": ["nbatv.us"]})
+
+    def test_failed_guide_swap_clears_keys_even_if_the_url_changed(self):
+        self.add_guide(3, "https://g/3.xml.gz", 10, guide({"NBATV.us": []}))
+        self.refresh(3)
+        fragment = self.engine.fragment_path(3)
+        real_replace = engine_mod.os.replace
+        for build in (False, True):
+            with self.subTest(build=build):
+                src = {**self.db.one("SELECT * FROM sources WHERE id = 3"), "etag": None}
+
+                def edit_then_fail(a, b, build=build):
+                    if b == fragment:
+                        with self.db.conn() as c:
+                            c.execute(
+                                "UPDATE sources SET url = ? WHERE id = 3", (f"https://new/{build}",)
+                            )
+                        raise OSError("swap failed")
+                    real_replace(a, b)
+
+                with mock.patch.object(engine_mod.os, "replace", edit_then_fail):
+                    if build:
+                        self.engine.build_epg(force_scan=True)
+                    else:
+                        self.engine.refresh_xmltv(src)
+                row = self.db.one("SELECT fragment_key FROM sources WHERE id = 3")
+                self.assertIsNone(row["fragment_key"])
 
     def test_job_continues_after_each_stage_fails_and_sweeps_cache(self):
         self.add_guide(3, "https://g/3.xml.gz", 10, guide({"NBATV.us": []}))

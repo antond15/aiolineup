@@ -26,7 +26,6 @@ import logging
 import os
 import re
 import shutil
-import sys
 import time
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -394,13 +393,10 @@ def assemble(
                     out_gz.unlink(missing_ok=True)
             raise
     finally:
-        failure = sys.exception()
+        # A cleanup error must neither hide a swap error nor fail a published guide.
         for p in (tmp_xml, tmp_gz, previous_xml):
             try:
                 p.unlink(missing_ok=True)
             except OSError as exc:
-                if failure is not None:
-                    failure.add_note(f"Could not remove {p.name}: {exc}")
-                else:
-                    log.warning("could not remove guide file %s: %s", p, exc)
+                log.warning("could not remove guide file %s: %s", p, exc)
     return stats

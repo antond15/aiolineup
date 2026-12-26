@@ -200,7 +200,7 @@ class _EmptyPlaylist(Exception):
 
 
 class _SourceReplaced(Exception):
-    """The source was deleted, or its id reused, while its guide was downloaded or scanned."""
+    """The source was deleted, edited, or its id reused, while a job was working on it."""
 
 
 class _ReaderAdapter(io.RawIOBase):
@@ -704,12 +704,11 @@ class Engine:
             finally:
                 fh.close()
         except fetch.NotModified:
-            with self.db.conn():
-                row = self.db.one("SELECT last_error FROM sources WHERE id = ?", (sid,))
-                status = {"last_attempt": now, "last_success": now}
-                if row is not None and not (row["last_error"] or "").startswith("Skipped "):
-                    status["last_error"] = None
-                self._mark(src, **status)
+            status = {"last_attempt": now, "last_success": now}
+            # An unchanged playlist still has the entries the last parse skipped.
+            if not (src["last_error"] or "").startswith("Skipped "):
+                status["last_error"] = None
+            self._mark(src, **status)
             return False
         except _EmptyPlaylist:
             self._mark(
@@ -1189,15 +1188,15 @@ class Engine:
                         and row["last_stop"] > not_after
                     ):
                         ambiguous.setdefault(sid, set()).add(cid)
-        if not_after is not None:
-            for sid, ids in ambiguous.items():
-                missing = ids - xmltv.ids_in_window(
-                    self.fragment_path(sid), ids, not_before, not_after
-                )
-                if missing:
-                    gaps[str(sid)] = sorted(missing)
-                    for cid in missing:
-                        del usable[sid, cid]
+        # A span that covers the whole window can still have no programme inside it.
+        for sid, spanning in ambiguous.items():
+            missing = spanning - xmltv.ids_in_window(
+                self.fragment_path(sid), spanning, not_before, not_after
+            )
+            if missing:
+                gaps[str(sid)] = sorted(missing)
+                for cid in missing:
+                    del usable[sid, cid]
         routes: dict[tuple[int, str], list[str]] = {}
         coverage: dict[str, dict] = {}
         for ch, cands, pinned in plan:

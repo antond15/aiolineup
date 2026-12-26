@@ -258,7 +258,7 @@ class AssembleTests(unittest.TestCase):
                 raise OSError("cleanup failed")
             unlink(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "unlink", fail_unlink):
+        with mock.patch.object(Path, "unlink", fail_unlink), self.assertLogs(xmltv.log, "WARNING"):
             stats = xmltv.assemble([], {}, [], out_xml, out_gz, not_before=None, not_after=None)
         self.assertEqual(stats.size_bytes, out_xml.stat().st_size)
         self.assertEqual(stats.gz_size_bytes, out_gz.stat().st_size)
