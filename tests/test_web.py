@@ -118,18 +118,28 @@ class WebTests(WebCase):
         self.assertIn("Max-Age=0", cookie)
 
     def test_cookie_is_secure_only_behind_https(self):
-        for proto, secure in (("https", True), ("http", False), (None, False)):
+        # (SECURE_COOKIES, X-Forwarded-Proto, flag). None leaves the header to decide.
+        for override, proto, secure in (
+            (None, "https", True),
+            (None, "http", False),
+            (None, None, False),
+            (True, "http", True),
+            (False, "https", False),
+        ):
             headers = {"X-Requested-With": "aiolineup"}
             if proto:
                 headers["X-Forwarded-Proto"] = proto
-            resp, _ = self.request(
-                "POST",
-                "/api/login",
-                {"username": "admin", "password": "correct-horse"},
-                headers,
-            )
+            # Set explicitly, so a SECURE_COOKIES in the shell cannot change the result.
+            cfg = dataclasses.replace(self.env.cfg, secure_cookies=override)
+            with mock.patch.object(self.server.app, "cfg", cfg):
+                resp, _ = self.request(
+                    "POST",
+                    "/api/login",
+                    {"username": "admin", "password": "correct-horse"},
+                    headers,
+                )
             flags = [f.strip() for f in resp.getheader("Set-Cookie").split(";")]
-            self.assertEqual("Secure" in flags, secure, proto)
+            self.assertEqual("Secure" in flags, secure, (override, proto))
 
     def test_password_change_ends_existing_sessions(self):
         token = self.server.app.make_session()

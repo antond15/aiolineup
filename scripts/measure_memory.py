@@ -67,7 +67,7 @@ def measure_playlist(playlist: Path) -> None:
         print(f"time:             {elapsed:.1f} s")
         print(f"peak RSS:         {rss_mib():.1f} MiB (interpreter baseline {before:.1f} MiB)")
         db.close()
-        if src["last_error"]:
+        if not src["last_success"]:  # last_error alone may only report skipped entries
             raise SystemExit(f"Refresh failed: {src['last_error']}")
 
 
