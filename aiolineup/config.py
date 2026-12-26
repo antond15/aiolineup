@@ -125,6 +125,7 @@ def _public_url() -> str:
         if any(ch in raw for ch in '?#"'):
             raise ValueError("PUBLIC_URL cannot include a query, fragment or quote.")
     except ValueError:
-        log.warning("Ignoring PUBLIC_URL %r: not a valid http(s) address.", raw)
+        # The value is not logged: it may hold a password.
+        log.warning("Ignoring PUBLIC_URL: not a valid http(s) address.")
         return ""
     return raw
