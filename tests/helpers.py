@@ -32,7 +32,7 @@ https://cdn.example.org/nba.m3u8
 """
 
 
-def guide(channels: dict[str, list[tuple[str, str, str]]], extra: str = "") -> str:
+def guide(channels: dict[str, list[tuple[str, str, str]]]) -> str:
     """channels: id -> [(start, stop, title)]"""
     parts = ['<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE tv SYSTEM "xmltv.dtd">\n<tv>']
     for cid in channels:
@@ -43,7 +43,6 @@ def guide(channels: dict[str, list[tuple[str, str, str]]], extra: str = "") -> s
                 f'<programme start="{start}" stop="{stop}" channel="{cid}"><title lang="en">{title}</title>'
                 f"<desc>About {title} &amp; more</desc></programme>"
             )
-    parts.append(extra)
     parts.append("</tv>")
     return "\n".join(parts)
 

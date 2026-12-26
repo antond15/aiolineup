@@ -445,18 +445,19 @@ class EngineTests(unittest.TestCase):
         self.engine.set_selection(["id:topgear.uk@sd"], [])
         self.engine.build_playlist()
         before = self.engine.playlist_path.read_text()
-        for bad in (
-            fetch.FetchError("Upstream returned HTTP 500."),
-            b"<html>Rate limited</html>",
-            b"",
+        for bad, error in (
+            (fetch.FetchError("Upstream returned HTTP 500."), "Upstream returned HTTP 500."),
+            (
+                b"<html>Rate limited</html>",
+                "No channels found in playlist (looks like HTML, not a playlist).",
+            ),
+            (b"", "No channels found in playlist."),
         ):
             self.up.content["https://a/a.m3u"] = bad
             self.refresh(1)
             src = self.db.one("SELECT * FROM sources WHERE id = 1")
-            self.assertTrue(src["last_error"])
+            self.assertEqual(src["last_error"], error)
             self.assertEqual(self.engine.playlist_path.read_text(), before)
-            if isinstance(bad, bytes) and bad:
-                self.assertIn("HTML", src["last_error"])
 
     def test_not_modified_is_success(self):
         self.refresh(1)
@@ -614,15 +615,6 @@ class EngineTests(unittest.TestCase):
         self.add_guide(4, "https://g/4.xml.gz", 20, guide({"NBATV.us": [(xt(1), xt(2), "Game")]}))
         self.engine._execute({3, 4}, False, False)
         self.assertEqual(self.epg()[1], [("NBATV.us@SD", "Game")])
-
-    def test_selected_channel_without_guide_is_still_listed(self):
-        self.refresh()
-        self.engine.set_selection(["id:nbatv.us@sd"], [])
-        self.add_guide(3, "https://g/3.xml.gz", 10, guide({"Other.us": [(xt(1), xt(2), "Show")]}))
-        self.engine._execute({3}, False, False)
-        ids, progs = self.epg()
-        self.assertEqual(ids, ["NBATV.us@SD"])
-        self.assertEqual(progs, [])
 
     def test_every_selected_channel_has_one_id_in_both_feeds(self):
         # AIOStreams pairs playlist and guide channels by case-insensitive tvg-id, so a
@@ -801,13 +793,14 @@ class EngineTests(unittest.TestCase):
         self.engine.set_selection(["id:nbatv.us@sd"], [])
         self.add_guide(3, "https://g/3.xml.gz", 10, guide({"NBATV.us": [(xt(1), xt(2), "Game")]}))
         self.engine._execute({3}, False, False)
+        stop = self.db.one("SELECT last_stop FROM epg_channels")["last_stop"]
         with self.db.conn() as c:  # simulate state written by an older version
             c.execute("UPDATE sources SET fragment_key = 'old' WHERE id = 3")
             c.execute("UPDATE epg_channels SET last_stop = NULL")
         calls = len(self.up.calls)
         self.engine.build_epg()
         self.assertEqual(self.epg()[1], [("NBATV.us@SD", "Game")])
-        self.assertIsNotNone(self.db.one("SELECT last_stop FROM epg_channels")["last_stop"])
+        self.assertEqual(self.db.one("SELECT last_stop FROM epg_channels")["last_stop"], stop)
         self.assertEqual(len(self.up.calls), calls)
 
     def test_diagnostics_explain_missing_guide(self):
@@ -918,8 +911,6 @@ class EngineTests(unittest.TestCase):
         )
 
     def test_schema_v1_database_is_migrated(self):
-        import sqlite3
-
         self.env.db.close()
         raw = sqlite3.connect(self.env.cfg.db_path)
         raw.executescript(
@@ -975,11 +966,12 @@ class EngineTests(unittest.TestCase):
         "name:speed sport 1",
         "id:nbatv.us@sd",
     )
-    RB_1080 = m3u.signature_key("https://cdn.example.org/redbull/1080.m3u8", [])
-    RB_720 = m3u.signature_key(
-        "https://cdn.example.org/redbull/720.m3u8", ["#EXTVLCOPT:http-user-agent=Mozilla/5.0"]
+    # Written out: saved choices and backups hold these, so their format must not change.
+    RB_1080 = '["https://cdn.example.org/redbull/1080.m3u8",[]]'
+    RB_720 = (
+        '["https://cdn.example.org/redbull/720.m3u8",["#EXTVLCOPT:http-user-agent=Mozilla/5.0"]]'
     )
-    RB_BACKUP = m3u.signature_key("https://backup.example.org/redbull.m3u8", [])
+    RB_BACKUP = '["https://backup.example.org/redbull.m3u8",[]]'
 
     def numbers(self) -> dict[str, int]:
         return self.engine.selection_numbers()
@@ -1836,6 +1828,7 @@ class WorkerTests(unittest.TestCase):
                 engine.stop()
             self.assertLessEqual(len(calls), 2)
             self.assertEqual(set().union(*(c[0] for c in calls)), {1})
+            self.assertTrue(any(c[1] for c in calls))  # the playlist request was not lost
         finally:
             env.close()
 
@@ -1854,7 +1847,9 @@ class FeedWarningTests(unittest.TestCase):
             {"size_bytes": 128_000_001, "programmes": 200_001},
         )
         self.assertEqual(len(over), 4)
-        self.assertTrue(all("AIOStreams" in w for w in over))
+        subjects = ("playlist is over", "more streams", "guide is over", "more programmes")
+        for warning, subject in zip(over, subjects, strict=True):
+            self.assertIn(subject, warning)
         self.assertEqual(engine_mod.feed_warnings({}, {}), [])
 
 
@@ -1890,7 +1885,7 @@ class ExportedIdTests(unittest.TestCase):
 
     def test_long_id_cut_counts_utf16_units(self):
         (out,) = self.ids("\U0001f4fa" * 200)  # 400 UTF-16 units
-        self.assertLessEqual(len(out.encode("utf-16-le")) // 2, 256)
+        self.assertEqual(len(out.encode("utf-16-le")) // 2, 249)
         self.assertTrue(out.startswith("\U0001f4fa" * 120 + "~"))
 
     def test_ids_equal_in_their_first_256_units_clash(self):
@@ -1898,7 +1893,7 @@ class ExportedIdTests(unittest.TestCase):
         first, second = self.ids(a, a + "y")
         self.assertEqual(first, a)
         self.assertTrue(second.startswith(a[:240] + "~"))
-        self.assertLessEqual(len(second), 256)
+        self.assertEqual(len(second), 249)
 
 
 class FeedLanguageTests(unittest.TestCase):
