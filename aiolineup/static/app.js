@@ -317,6 +317,7 @@ views.add = async (main) => {
   let offset = 0, total = 0, sources = [];
   let missing = 0, selectedCount = 0;
   let latest = 0, stale = false; // only the newest list request is used; stale: the list awaits new filters
+  let shown = { ...chState }; // the filter behind the counts on screen, which a bulk action applies to
   const tbody = h("tbody");
   const summary = h("div", { class: "summary" });
   const more = h("div", { class: "more" });
@@ -397,7 +398,7 @@ views.add = async (main) => {
   document.addEventListener("keydown", onKey);
   leaving.push(() => document.removeEventListener("keydown", onKey));
 
-  const params = () => new URLSearchParams(Object.entries(chState).filter(([, v]) => v)).toString();
+  const params = (filter) => new URLSearchParams(Object.entries(filter).filter(([, v]) => v)).toString();
 
   function fillFacets(facets) {
     for (const [key, facet] of [["category", "categories"], ["country", "countries"], ["language", "languages"]]) {
@@ -419,10 +420,12 @@ views.add = async (main) => {
     const fresh = stale, at = fresh ? 0 : offset;
     const button = more.querySelector("button");
     if (button) button.disabled = true;
-    const d = await api("GET", `/channels?${params()}&offset=${at}&limit=100`).catch(fail);
+    const wanted = { ...chState };
+    const d = await api("GET", `/channels?${params(wanted)}&offset=${at}&limit=100`).catch(fail);
     if (mine !== latest) return;
     if (!d) return renderMore();
     stale = false;
+    shown = wanted;
     offset = at;
     total = d.total;
     watchJob(main, d.job);
@@ -441,7 +444,7 @@ views.add = async (main) => {
 
   function renderSummary(selected) {
     selectedCount = selected;
-    const filtered = Object.entries(chState).some(([k, v]) => v && !(k === "status" && v === "all"));
+    const filtered = Object.entries(shown).some(([k, v]) => v && !(k === "status" && v === "all"));
     const removable = total + missing; // a bulk deselect takes the missing rows too
     fill(summary,
       h("span", {}, h("b", { text: fmtNum(total) }), filtered ? " matching" : " channels"),
@@ -455,7 +458,7 @@ views.add = async (main) => {
   async function bulk(action) {
     const count = action === "select" ? total : total + missing;
     if (count > 100 && !confirm(`${action === "select" ? "Select" : "Deselect"} ${count} channels?`)) return;
-    const d = await api("POST", "/selection", { filter: chState, action }).catch(fail);
+    const d = await api("POST", "/selection", { filter: shown, action }).catch(fail);
     if (d) { toast(`${d.changed} channel(s) ${action}ed`); load(true); }
   }
 
