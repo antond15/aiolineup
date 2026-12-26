@@ -231,7 +231,7 @@ class Engine:
         cfg.output_dir.mkdir(parents=True, exist_ok=True)
         self._catalog: dict[str, Channel] | None = None
         self._catalog_lock = threading.Lock()
-        # set_categories reads every spelling and then writes; two handler threads at once
+        # A category edit reads every spelling and then writes; two handler threads at once
         # could otherwise store "Kids" and "kids".
         self._category_lock = threading.Lock()
         self._cond = threading.Condition()
@@ -433,24 +433,14 @@ class Engine:
             self.request_epg(delay=0 if moved else EPG_DEBOUNCE_SECONDS)
         return changed
 
-    def set_categories(self, key: str, categories: list[str] | None) -> list[str] | None:
-        """Replaces (or with None resets to the source ones) a channel's own category list,
-        1 to MAX_CATEGORIES items in the given order. Returns the stored list.
+    def _normalise_categories(self, key: str, categories: list[str] | None) -> list[str] | None:
+        """A channel's own category list as it is stored (None: back to the source ones),
+        1 to MAX_CATEGORIES items in the given order.
 
         An item equal to another channel's category ignoring case takes that category's
         spelling; the edited channel's own categories are skipped so it can be re-cased.
         Two items equal ignoring case are refused (ValueError).
         """
-        with self._category_lock:
-            stored = self._normalise_categories(key, categories)
-            with self.db.conn() as c:
-                self._write_categories(c, key, stored)
-            self.invalidate_catalog()
-        if key in self.selected_keys():  # only selected channels are in the feed
-            self.request_playlist()
-        return stored
-
-    def _normalise_categories(self, key: str, categories: list[str] | None) -> list[str] | None:
         catalog = self.catalog()
         if key not in catalog and key not in self.selected_keys():
             raise KeyError(key)
@@ -581,7 +571,8 @@ class Engine:
         """Sets the admin's own `name`, `logo` and/or `categories` for a channel in one
         transaction; None or "" goes back to the source value (None for categories). A field
         not passed is kept. Returns the stored values. Categories need the channel in the
-        catalog and are refused (ValueError) as in `set_categories`; nothing is written then."""
+        catalog and are refused (ValueError) as in `_normalise_categories`; nothing is written
+        then."""
         if key not in self.catalog() and key not in self.selected_keys():
             raise KeyError(key)
         with self._category_lock:

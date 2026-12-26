@@ -601,7 +601,6 @@ class WebApiTests(WebCase):
             [("https://s/a1b", True), ("https://s/a1", False)],
         )
         self.assertTrue(out["streams_edited"])
-        self.assertEqual(len(out["streams"]), 2)  # the old list the UI reads is unchanged
         all_off = {
             "key": "id:a1",
             "streams": [{"sig": first, "on": False}, {"sig": second, "on": False}],
@@ -755,7 +754,7 @@ class WebApiTests(WebCase):
         _, out = self.call("GET", "/api/channel?key=id:a1")
         self.assertEqual([s["url_repeat"] for s in out["feed_streams"]], [False, False])
 
-    def test_drawer_duplicates_ignore_disabled_sources(self):
+    def test_feed_streams_ignore_disabled_sources(self):
         with self.env.db.conn() as c:
             c.execute("UPDATE sources SET enabled = 0 WHERE id = 92")
             c.execute(
@@ -765,18 +764,18 @@ class WebApiTests(WebCase):
                 "INSERT INTO streams VALUES (91, 3, 'id:a1', 'Alpha One', 'https://s/a1', '-1', '{}', '[]')"
             )
         _, out = self.call("GET", "/api/channel?key=id:a1")
-        # The enabled copy (priority 10) is first; the same URL later in its own source is a
-        # duplicate, the disabled source's copy is neither a duplicate nor does it mark one.
-        flags = [(s["source"], s["enabled"], s["duplicate"]) for s in out["streams"]]
-        self.assertEqual(flags, [("A", True, False), ("A", True, True), ("B", False, False)])
+        # The same stream twice in one source is listed once; the disabled source not at all.
+        self.assertEqual(
+            [(s["source"], s["url"]) for s in out["feed_streams"]],
+            [("A", "https://s/a1")],
+        )
         with self.env.db.conn() as c:
             c.execute("UPDATE sources SET enabled = 1 WHERE id = 92")
             c.execute("UPDATE sources SET enabled = 0, priority = 5 WHERE id = 91")
             c.execute("UPDATE sources SET priority = 6 WHERE id = 92")
         _, out = self.call("GET", "/api/channel?key=id:a1")
         self.assertEqual(
-            [(s["source"], s["duplicate"]) for s in out["streams"]],
-            [("A", False), ("A", False), ("B", False)],
+            [(s["source"], s["url"]) for s in out["feed_streams"]], [("B", "https://s/a1")]
         )
 
     def test_source_update_and_delete(self):

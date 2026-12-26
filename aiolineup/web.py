@@ -645,32 +645,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_channel(self, q: dict):
         key = q.get("key") or ""
-        rows = self.app.db.query(
-            """SELECT s.source_id, src.name AS source_name, src.enabled, s.title, s.url, s.attrs, s.directives
-               FROM streams s JOIN sources src ON src.id = s.source_id
-               WHERE s.channel_key = ? ORDER BY src.priority, src.id, s.pos""",
-            (key,),
-        )
-        seen = set()
-        streams = []
-        for r in rows:
-            directives = json.loads(r["directives"])
-            sig = m3u.stream_signature(r["url"], directives)
-            enabled = bool(r["enabled"])
-            streams.append(
-                {
-                    "source": r["source_name"],
-                    "enabled": enabled,
-                    "title": r["title"],
-                    "url": r["url"],
-                    "group": json.loads(r["attrs"]).get("group-title", ""),
-                    "directives": directives,
-                    # Disabled sources feed no output: they neither mark nor get marked.
-                    "duplicate": enabled and sig in seen,
-                }
-            )
-            if enabled:
-                seen.add(sig)
         engine = self.app.engine
         number = engine.selection_numbers().get(key)
         # The feed's streams for this channel in feed order, switched-off ones included;
@@ -698,7 +672,6 @@ class Handler(BaseHTTPRequestHandler):
                 "key": key,
                 "number": number,
                 **self._shown(key),
-                "streams": streams,
                 "feed_streams": feed_streams,
                 "streams_edited": bool(prefs),
             }

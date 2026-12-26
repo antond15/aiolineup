@@ -15,7 +15,7 @@ body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 a { color: var(--accent); }
 h1 { font-size: 22px; line-height: 1.2; font-weight: 650; margin: 0; letter-spacing: -.01em; }
 h2 { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 28px 0 10px; }
-code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .ok { color: var(--ok); } .warn { color: var(--warn); } .err { color: var(--err); }
@@ -55,14 +55,13 @@ button.link { border: 0; background: none; padding: 0 6px; color: var(--accent);
 button.link:hover { text-decoration: underline; background: none; }
 button.quiet { background: none; border-color: transparent; color: var(--muted); }
 button.quiet:hover { color: var(--text); background: var(--raised); }
-button.small { min-height: 30px; padding: 0 10px; font-size: 12px; }
 input, select { background: var(--bg); border: 1px solid var(--control); border-radius: var(--radius-sm); padding: 0 12px; min-height: var(--tap); min-width: 0; }
 /* A drawn chevron replaces the native one so it keeps the same inset as the text. */
 select { appearance: none; padding-right: 36px; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239a9ba3' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 12px center / 16px 16px; text-overflow: ellipsis; }
 input:hover, select:hover { border-color: var(--muted); }
 input::placeholder { color: #868791; }
 .seg button:focus-visible { outline-offset: -2px; }
-:is(input, select, button, a, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:is(input, select, button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input[type=checkbox] { appearance: none; width: 20px; height: 20px; padding: 0; min-height: 0; border-radius: 6px; background: var(--bg); border: 1.5px solid var(--control); display: inline-grid; place-content: center; margin: 0; cursor: pointer; flex: none; }
 input[type=checkbox]::after { content: ""; width: 10px; height: 6px; border-left: 2px solid var(--accent-ink); border-bottom: 2px solid var(--accent-ink); transform: translateY(-1px) rotate(-45deg) scale(0); }
 input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
@@ -122,7 +121,6 @@ label.chk { display: inline-flex; align-items: center; gap: 10px; min-height: va
 .searchbox input { width: 100%; padding-left: 38px; }
 .filters-toggle { display: none; }
 .filters { display: contents; }
-.filters .seg-row { display: contents; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--bg); }
 .seg button { border: 0; border-radius: 0; border-left: 1px solid var(--border); background: none; color: var(--muted); }
 .seg button:first-child { border-left: 0; }
@@ -254,15 +252,13 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 .state.none:has(.spin) { color: var(--muted); }
 .pn-sec .inline { display: flex; flex-wrap: wrap; gap: 8px; }
-.pn-sec .inline input:not(.numfield) { flex: 1 1 160px; }
-.pn-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .stream-list { display: grid; }
 .stream-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 10px; align-items: start; padding: 8px 0; border-top: 1px solid var(--border); }
 .stream-row:first-child { border-top: 0; }
 .stream-row .onoff { min-height: var(--tap); gap: 8px; }
 .stream-row .info { min-width: 0; display: grid; gap: 2px; padding-top: 7px; }
 .stream-row .src { font-weight: 550; }
-.stream-row.off .info, .stream-row.off .onoff span { color: var(--muted); }
+.stream-row.off .info { color: var(--muted); }
 .stream-row .chid.one { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 /* Up and down are one joined pair. */
 .stream-row .moves { display: flex; }
@@ -286,7 +282,6 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
 .backup p { margin: 0; }
 .backup .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .backup-review { display: grid; gap: 10px; border-top: 1px solid var(--border); padding-top: 14px; }
-.backup-review[hidden] { display: none; }
 .backup-review .banner { margin-bottom: 0; }
 .review-title { font-weight: 600; }
 .backup .hint { color: var(--muted); font-size: 12px; }
@@ -367,7 +362,7 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
   .rt tbody tr.selected, .rt tbody tr.selected:hover { background: var(--sel-card); border-color: rgb(124 140 255 / .45); }
   .rt tbody tr.unused, .rt tbody tr.unused:hover { background: var(--warn-tint); border-color: rgb(229 166 60 / .35); }
   .rt td { border: 0; padding: 0; }
-  .rt td[data-label]:not(.nolabel)::before { content: attr(data-label); display: block; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
+  .rt td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
   .rt td:empty { display: none; }
   .rt .url-cell { max-width: none; }
   .rt .empty { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 28px 16px; }
@@ -422,7 +417,7 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
 
 /* Touch targets the base rules make smaller, on a phone and on any coarse pointer. */
 @media (max-width: 759.98px), (pointer: coarse) {
-  button.small, .chip, .chip button, .pn-sec .field-head button.link { min-height: var(--tap); }
+  .chip, .chip button, .pn-sec .field-head button.link { min-height: var(--tap); }
   .chip button { width: var(--tap); }
   .c-on .chk { min-width: var(--tap); }
   .state.tipper, .rt .state.tipper { min-width: var(--tap); min-height: var(--tap); align-items: center; }

@@ -60,7 +60,7 @@ def populate(env: TempEnv, up: FakeUpstream) -> None:
     engine._execute({1, 2, 3}, True, False)
     engine.set_selection(["id:redbulltv.at@sd", "id:topgear.uk@sd", "id:nbatv.us@sd"], [])
     engine.set_number("id:nbatv.us@sd", 40)
-    engine.set_categories("id:topgear.uk@sd", ["Cars", "Fun"])
+    engine.set_edit("id:topgear.uk@sd", categories=["Cars", "Fun"])
     engine.set_edit("id:redbulltv.at@sd", name="Red Bull Own", logo="https://example.org/own.png")
     sigs = [sig for sig, _, _ in engine.channel_streams("id:redbulltv.at@sd")]
     engine.set_streams("id:redbulltv.at@sd", [(sigs[1], True), (sigs[0], False)])

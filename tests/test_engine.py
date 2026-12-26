@@ -176,8 +176,8 @@ class EngineTests(unittest.TestCase):
     def test_own_categories_replace_source_categories_in_feed_and_catalog(self):
         self.refresh()
         self.engine.set_selection(["id:redbulltv.at@sd", "name:speed sport 1"], [])
-        stored = self.engine.set_categories("id:redbulltv.at@sd", ["News", "Kids", "Docs"])
-        self.assertEqual(stored, ["News", "Kids", "Docs"])
+        stored = self.engine.set_edit("id:redbulltv.at@sd", categories=["News", "Kids", "Docs"])
+        self.assertEqual(stored["categories"], ["News", "Kids", "Docs"])
         ch = self.engine.catalog()["id:redbulltv.at@sd"]
         self.assertEqual(ch.shown_categories, ["News", "Kids", "Docs"])  # the order given
         self.assertEqual(ch.feed_categories, ["News", "Kids", "Docs"])
@@ -194,48 +194,55 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(
             self.engine.catalog()["id:redbulltv.at@sd"].shown_categories, ["News", "Kids", "Docs"]
         )
-        self.engine.set_categories("id:redbulltv.at@sd", ["Docs"])
+        self.engine.set_edit("id:redbulltv.at@sd", categories=["Docs"])
         self.assertEqual(self.engine.catalog()["id:redbulltv.at@sd"].shown_categories, ["Docs"])
         self.assertEqual(
             [tuple(r) for r in self.db.query("SELECT position, category FROM category_overrides")],
             [(1, "Docs")],
         )
-        self.assertIsNone(self.engine.set_categories("id:redbulltv.at@sd", None))
+        stored = self.engine.set_edit("id:redbulltv.at@sd", categories=None)
+        self.assertIsNone(stored["categories"])
         ch = self.engine.catalog()["id:redbulltv.at@sd"]
         self.assertEqual((ch.shown_categories, ch.own_categories), (["Sports", "Outdoor"], []))
 
     def test_categories_take_the_spelling_of_existing_ones(self):
         self.refresh()
-        self.assertEqual(
-            self.engine.set_categories("id:topgear.uk@sd", ["sPORTS", "Brand New", "outdoor"]),
-            ["Sports", "Brand New", "Outdoor"],
+        stored = self.engine.set_edit(
+            "id:topgear.uk@sd", categories=["sPORTS", "Brand New", "outdoor"]
         )
+        self.assertEqual(stored["categories"], ["Sports", "Brand New", "Outdoor"])
         with self.assertRaises(KeyError):
-            self.engine.set_categories("id:nope", ["News"])
+            self.engine.set_edit("id:nope", categories=["News"])
 
     def test_categories_refuse_repeats_ignoring_case_and_bad_lengths(self):
         self.refresh()
         for bad in (["News", "news"], ["Sports", "SPORTS"], [], [f"C{i}" for i in range(9)]):
             with self.subTest(bad), self.assertRaises(ValueError):
-                self.engine.set_categories("id:topgear.uk@sd", bad)
+                self.engine.set_edit("id:topgear.uk@sd", categories=bad)
         self.assertEqual(self.db.query("SELECT count(*) FROM category_overrides")[0][0], 0)
         eight = [f"C{i}" for i in range(8)]
-        self.assertEqual(self.engine.set_categories("id:topgear.uk@sd", eight), eight)
+        stored = self.engine.set_edit("id:topgear.uk@sd", categories=eight)
+        self.assertEqual(stored["categories"], eight)
 
     def test_category_can_be_recased_when_no_other_channel_uses_it(self):
         self.refresh()
-        self.assertEqual(self.engine.set_categories("id:topgear.uk@sd", ["Sci-fi"]), ["Sci-fi"])
-        self.assertEqual(self.engine.set_categories("id:topgear.uk@sd", ["Sci-Fi"]), ["Sci-Fi"])
+        stored = self.engine.set_edit("id:topgear.uk@sd", categories=["Sci-fi"])
+        self.assertEqual(stored["categories"], ["Sci-fi"])
+        stored = self.engine.set_edit("id:topgear.uk@sd", categories=["Sci-Fi"])
+        self.assertEqual(stored["categories"], ["Sci-Fi"])
         self.assertEqual(self.engine.catalog()["id:topgear.uk@sd"].feed_categories, ["Sci-Fi"])
 
     def test_category_edit_rebuilds_the_feed_only_for_a_selected_channel(self):
         self.refresh()
-        self.engine.set_categories("id:topgear.uk@sd", ["News"])
+        self.engine.set_edit("id:topgear.uk@sd", categories=["News"])
         self.assertFalse(self.engine.pending()["playlist"])
+        self.assertIsNone(self.engine.pending()["epg_at"])
         self.engine.set_selection(["id:topgear.uk@sd"], [])
         self.engine._pending_playlist = False
-        self.engine.set_categories("id:topgear.uk@sd", ["Docs"])
+        self.engine._pending_epg_at = None
+        self.engine.set_edit("id:topgear.uk@sd", categories=["Docs"])
         self.assertTrue(self.engine.pending()["playlist"])
+        self.assertIsNotNone(self.engine.pending()["epg_at"])  # an edit queues both feeds
 
     def test_extgrp_spellings_are_dropped_and_do_not_split_duplicates(self):
         self.up.content["https://a/a.m3u"] = (
@@ -1750,7 +1757,7 @@ class EngineTests(unittest.TestCase):
             f'#EXTINF:-1 tvg-id="Other.us" group-title="News",Other\nhttp://o/1\n'
         ).encode()
         self.refresh(1)
-        stored = self.engine.set_categories("id:other.us", [typed])
+        stored = self.engine.set_edit("id:other.us", categories=[typed])["categories"]
         self.assertEqual(stored, [typed])
         self.assertLessEqual(len(stored[0]), 60)
 
