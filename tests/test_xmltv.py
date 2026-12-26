@@ -221,12 +221,20 @@ class AssembleTests(unittest.TestCase):
         def publish():
             xmltv.assemble([], {}, [], out_xml, out_gz, not_before=None, not_after=None)
 
-        for gzip_fails in (False, True):
-            with self.subTest(gzip_fails=gzip_fails):
+        unlink = Path.unlink
+
+        def keep_gzip(path, *args, **kwargs):
+            if path == out_gz:
+                raise OSError("remove failed")
+            unlink(path, *args, **kwargs)
+
+        for gzip_fails, remove_fails in ((False, False), (True, False), (True, True)):
+            with self.subTest(gzip_fails=gzip_fails, remove_fails=remove_fails):
                 out_xml.write_bytes(b"old XML")
                 out_gz.write_bytes(b"old gzip")
                 with (
                     mock.patch.object(xmltv.os, "link", side_effect=PermissionError("no links")),
+                    mock.patch.object(Path, "unlink", keep_gzip if remove_fails else unlink),
                     self.assertLogs(xmltv.log, "WARNING"),
                 ):
                     if gzip_fails:
@@ -237,9 +245,8 @@ class AssembleTests(unittest.TestCase):
                 self.assertTrue(out_xml.read_bytes().endswith(b"</tv>\n"))
                 if not gzip_fails:
                     self.assertEqual(gzip.decompress(out_gz.read_bytes()), out_xml.read_bytes())
-                self.assertEqual(
-                    set(self.dir.iterdir()), {out_xml} if gzip_fails else {out_xml, out_gz}
-                )
+                left = {out_xml} if gzip_fails and not remove_fails else {out_xml, out_gz}
+                self.assertEqual(set(self.dir.iterdir()), left)
 
     def test_assembly_accepts_reversed_times_using_start_as_stop(self):
         raw = self.dir / "g.xml"
