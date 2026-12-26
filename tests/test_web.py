@@ -1120,6 +1120,22 @@ class WebApiTests(WebCase):
                 )
                 self.assertEqual(data.count(b"HTTP/1.1 "), 1, data)
                 self.assertIn(b"Connection: close", data)
+        # Without one clear body length nothing is read and nothing after it runs.
+        for framing in (
+            "Content-Length: 0\r\nContent-Length: 35\r\n",
+            "Content-Length: 35\r\nContent-Length: 35\r\n",
+            "Content-Length: 0, 35\r\n",
+            "Content-Length: +0\r\n",
+            "Content-Length: -1\r\n",
+            "Content-Length:\r\n",
+            "Content-Length : 35\r\n",  # the parser stops at this line and drops the rest
+        ):
+            for head in ("GET /health HTTP/1.1\r\n", "POST /api/login HTTP/1.1\r\n"):
+                with self.subTest(framing=framing, head=head):
+                    data = replies(head + framing, smuggled)
+                    self.assertTrue(data.startswith(b"HTTP/1.1 400 "), data)
+                    self.assertEqual(data.count(b"HTTP/1.1 "), 1, data)
+                    self.assertIn(b"Connection: close", data)
 
     def test_wrong_json_types_and_surrogates_are_400(self):
         with self.env.db.conn() as c:

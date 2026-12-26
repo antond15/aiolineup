@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from email.errors import MissingHeaderBodySeparatorDefect
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -229,20 +230,25 @@ class Handler(BaseHTTPRequestHandler):
     def send_error_json(self, status: int, message: str):
         self.send_json({"error": message}, status)
 
+    def _body_length(self) -> int | None:
+        """The body length the headers give (0 without one), or None when they are ambiguous:
+        repeated or odd lengths, or a malformed line, after which the parser drops the rest."""
+        if any(isinstance(d, MissingHeaderBodySeparatorDefect) for d in self.headers.defects):
+            return None
+        values = self.headers.get_all("Content-Length", ["0"])
+        if len(values) > 1 or not re.fullmatch(r"[0-9]{1,18}", values[0].strip()):
+            return None
+        return int(values[0])
+
     def _must_close(self, status: int) -> bool:
         """Left on the connection, request body bytes would be parsed as the next request.
         A small body a successful reply ignored is skipped; otherwise the connection ends."""
-        if self.headers.get("Transfer-Encoding"):  # chunked bodies are never read
+        length = self._body_length()
+        if length is None or "Transfer-Encoding" in self.headers:  # chunked is never read
             return True
-        if self._body_read:
+        if self._body_read or length == 0:
             return False
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            return True
-        if length == 0:
-            return False
-        if status >= 400 or not 0 < length <= MAX_BODY:
+        if status >= 400 or length > MAX_BODY:
             return True
         self.rfile.read(length)
         self._body_read = True
@@ -252,12 +258,7 @@ class Handler(BaseHTTPRequestHandler):
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if ctype != "application/json":
             raise HTTPError(415, "Expected application/json.")
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            raise HTTPError(400, "Bad Content-Length.") from None
-        if length < 0:  # rfile.read(-1) would read until the client hangs up
-            raise HTTPError(400, "Bad Content-Length.")
+        length = self._body_length() or 0  # _dispatch refused an ambiguous one
         if length > limit:
             raise HTTPError(413, "Request body too large.")
         raw = self.rfile.read(length) if length else b"{}"
@@ -312,6 +313,8 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str):
         self._body_read = False
         try:
+            if self._body_length() is None:
+                raise HTTPError(400, "Bad Content-Length.")
             parts = urlsplit(self.path)
             path = unquote(parts.path)
             query = {k: v[-1] for k, v in parse_qs(parts.query).items()}
