@@ -7,6 +7,7 @@ so refresh jobs can never overlap or pile up. HTTP handlers only enqueue work.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import hashlib
 import io
 import json
@@ -22,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__, fetch, m3u, updates, xmltv
+from . import __version__, fetch, m3u, updates, xmltv, xtream
 from .config import Config
 from .db import Database
 
@@ -45,6 +46,10 @@ MAX_CATEGORIES = 8  # AIOStreams keeps the first 8 group-title parts of a channe
 _REPLACED_ATTRS = ("tvg-id", "tvg-name", "group-title", "tvg-chno", "ch-number")
 # SQL: may this source have guide files in the cache?
 _HAS_GUIDE_FILES = "(kind != 'xtream' OR use_guide = 1)"
+# SQL: does this source bring a guide?
+IS_GUIDE = "(kind = 'xmltv' OR (kind = 'xtream' AND use_guide = 1))"
+# SQL: does this source (alias src) bring channels?
+_HAS_CHANNELS = "src.kind IN ('m3u', 'xtream')"
 _QUALITY_TAIL = re.compile(r"@(sd|hd|fhd|uhd|4k)$")
 
 
@@ -199,7 +204,7 @@ class Busy(Exception):
 
 
 class _EmptyPlaylist(Exception):
-    """A downloaded playlist held no channels; rolls back the refresh transaction."""
+    """A downloaded channel list held no channels; rolls back the refresh transaction."""
 
 
 class _SourceReplaced(Exception):
@@ -296,9 +301,9 @@ class Engine:
         # Read one row at a time: playlists can repeat entries, so all rows together may not
         # fit in memory.
         rows = self.db.conn().execute(
-            """SELECT s.source_id, s.channel_key, s.title, s.url, s.attrs, s.directives
+            f"""SELECT s.source_id, s.channel_key, s.title, s.url, s.attrs, s.directives, src.kind
                FROM streams s JOIN sources src ON src.id = s.source_id
-               WHERE src.enabled = 1 AND src.kind = 'm3u'
+               WHERE src.enabled = 1 AND {_HAS_CHANNELS}
                ORDER BY src.priority, src.id, s.pos"""
         )
         catalog: dict[str, Channel] = {}
@@ -316,7 +321,9 @@ class Engine:
             ch = catalog.get(key)
             if ch is None:
                 tvg_id = entry.tvg_id
-                name = m3u.channel_name(entry) or "Unnamed channel"
+                # A provider's names keep their tags: they tell its channels apart.
+                name = entry.title if row["kind"] == "xtream" else m3u.channel_name(entry)
+                name = name or "Unnamed channel"
                 ch = catalog[key] = Channel(
                     key=key, name=name, tvg_id=tvg_id, out_id=tvg_id or name
                 )
@@ -514,12 +521,14 @@ class Engine:
         return out
 
     def channel_streams(self, key: str, prefs: dict[str, tuple[int, bool]] | None = None):
-        """A channel's distinct streams from enabled playlists in feed order, switched-off ones
-        included: [(signature, row, on)]. `prefs` replaces the saved choices."""
+        """A channel's distinct streams from enabled sources in feed order, switched-off ones
+        included: [(signature, row, on)]. `prefs` replaces the saved choices. The rows hold no
+        login: an xtream row has an `xtream://` reference in place of an address."""
         rows = self.db.conn().execute(  # one at a time: a playlist can repeat an entry
-            """SELECT s.title, s.url, s.duration, s.attrs, s.directives, src.name AS source
+            f"""SELECT s.title, s.url, s.duration, s.attrs, s.directives, src.name AS source,
+                      src.kind, src.id AS source_id
                FROM streams s JOIN sources src ON src.id = s.source_id
-               WHERE src.enabled = 1 AND src.kind = 'm3u' AND s.channel_key = ?
+               WHERE src.enabled = 1 AND {_HAS_CHANNELS} AND s.channel_key = ?
                ORDER BY src.priority, src.id, s.pos""",
             (key,),
         )
@@ -752,6 +761,102 @@ class Engine:
             return ""
         return " (looks like HTML, not a playlist)" if b"<html" in head.lower() else ""
 
+    # ============================================================ refresh: Xtream
+
+    def refresh_xtream(self, src) -> bool:
+        """Stores an xtream source's account and live channels; True when the channel list was
+        stored. A refused account, an empty list or a failure keeps the channels already
+        there. The guide is `refresh_xmltv`'s."""
+        now = time.time()
+        sid = src["id"]
+        tmp = self.m3u_download_path(sid)
+        stats = m3u.ParseStats()
+        count = 0
+
+        @contextlib.contextmanager
+        def answer(action: str, limit: int):
+            result = fetch.download_to_file(
+                xtream.api_url(src, action),
+                tmp,
+                timeout=self.cfg.request_timeout,
+                max_bytes=limit,
+                allow_private=self.cfg.allow_private_sources,
+            )
+            fh, reader = fetch.open_maybe_gzip(tmp, limit)
+            with fh:
+                text = io.TextIOWrapper(
+                    io.BufferedReader(_ReaderAdapter(reader)),
+                    encoding="utf-8-sig",
+                    errors="replace",
+                )
+                yield text.read, result.size
+
+        def rows(read, categories):
+            nonlocal count
+            for stream_id, name, attrs in xtream.live_streams(read, categories, stats):
+                yield (
+                    sid,
+                    count,
+                    f"xc:{src['provider_key']}:{stream_id}",
+                    name,
+                    f"xtream://{sid}/{stream_id}",
+                    "-1",
+                    json.dumps(attrs, ensure_ascii=False),
+                    "[]",
+                )
+                count += 1
+
+        try:
+            with answer("", xtream.MAX_ACCOUNT_BYTES) as (read, _):
+                account, refusal = xtream.account(read(-1))
+            if not self._mark(src, account=json.dumps(account)):
+                raise _SourceReplaced
+            if refusal:
+                self._mark(src, last_attempt=now, last_error=xtream.redact(refusal, src))
+                return False
+            with answer("get_live_categories", self.cfg.m3u_max_bytes) as (read, _):
+                categories = xtream.category_names(read, stats)
+            with answer("get_live_streams", self.cfg.m3u_max_bytes) as (read, size):
+                with self.db.conn() as c:
+                    self._require_source(src)
+                    c.execute("DELETE FROM streams WHERE source_id = ?", (sid,))
+                    c.executemany(
+                        "INSERT INTO streams (source_id, pos, channel_key, title, url, duration, attrs, directives)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        rows(read, categories),
+                    )
+                    if not count:
+                        raise _EmptyPlaylist
+                    skipped = f"Skipped {stats.skipped} malformed entries."
+                    c.execute(
+                        "UPDATE sources SET last_attempt = ?, last_success = ?, last_error = ?,"
+                        " item_count = ?, size_bytes = ? WHERE id = ?",
+                        (now, now, skipped if stats.skipped else None, count, size, sid),
+                    )
+        except _EmptyPlaylist:
+            self._mark(src, last_attempt=now, last_error="The provider listed no channels.")
+            return False
+        except _SourceReplaced:
+            log.info("source %s changed during its refresh", sid)
+            return False
+        except (
+            fetch.FetchError,
+            ValueError,
+            OSError,
+            EOFError,
+            zlib.error,
+            RecursionError,
+        ) as exc:
+            error = xtream.redact(str(exc), src)
+            self._mark(src, last_attempt=now, last_error=error)
+            log.warning("source %s refresh failed: %s", sid, error)
+            return False
+        finally:
+            tmp.unlink(missing_ok=True)
+        self.invalidate_catalog()
+        log.info("source %s: %d channels (%d skipped)", sid, count, stats.skipped)
+        return True
+
     # ============================================================ refresh: metadata
 
     def refresh_languages(self) -> None:
@@ -766,6 +871,15 @@ class Engine:
             tid = m3u.xml_safe(row["channel_key"][3:])  # the catalogue looks up cleaned ids
             wanted.add(tid)
             wanted.add(m3u.split_tvg_id(tid)[0])
+        for row in self.db.query(  # an xtream key holds a stream id, not the guide id
+            """SELECT DISTINCT json_extract(s.attrs, '$."tvg-id"') AS tvg_id
+               FROM streams s JOIN sources src ON src.id = s.source_id
+               WHERE src.kind = 'xtream'"""
+        ):
+            if row["tvg_id"]:
+                tid = row["tvg_id"].lower()
+                wanted.add(tid)
+                wanted.add(m3u.split_tvg_id(tid)[0])
         wanted_key = hashlib.sha1("\n".join(sorted(wanted)).encode()).hexdigest()
         state = self.db.get_kv("metadata_state", {}) or {}
         if state.get("url") != settings["metadata_url"] or state.get("wanted_key") != wanted_key:
@@ -902,7 +1016,8 @@ class Engine:
                         for lc, e in scan.index.items()
                     ],
                 )
-                fields = {"fragment_key": wanted_key, "item_count": len(scan.index), **fields}
+                items = "guide_item_count" if src["kind"] == "xtream" else "item_count"
+                fields = {"fragment_key": wanted_key, items: len(scan.index), **fields}
                 cols = ", ".join(f"{k} = ?" for k in fields)
                 c.execute(f"UPDATE sources SET {cols} WHERE id = ?", (*fields.values(), source_id))
                 scanned = self.db.get_kv("schedule_scanned", {}) or {}
@@ -918,6 +1033,14 @@ class Engine:
         return scanned is None or time.time() - scanned > SCHEDULE_STALE_SECONDS
 
     def refresh_xmltv(self, src) -> bool:
+        """Downloads a guide: an XMLTV source's, or the provider's own of an xtream source,
+        which has status columns of its own (guide_*)."""
+        own = src["kind"] == "xtream"
+        prefix = "guide_" if own else ""
+
+        def status(**fields) -> dict:
+            return {prefix + name: value for name, value in fields.items()}
+
         now = time.time()
         sid = src["id"]
         raw = self.raw_path(sid)
@@ -925,13 +1048,13 @@ class Engine:
         tmp_frag = self.fragment_path(sid).with_suffix(".tmp")
         try:
             result = fetch.download_to_file(
-                src["url"],
+                xtream.guide_url(src) if own else src["url"],
                 tmp_raw,
                 timeout=self.cfg.request_timeout,
                 max_bytes=self.cfg.epg_max_download_bytes,
                 allow_private=self.cfg.allow_private_sources,
-                etag=src["etag"] if raw.exists() else None,
-                last_modified=src["last_modified"] if raw.exists() else None,
+                etag=src[prefix + "etag"] if raw.exists() else None,
+                last_modified=src[prefix + "last_modified"] if raw.exists() else None,
             )
             _, wanted, wanted_key, _ = self._epg_plan()
             scan = xmltv.scan(
@@ -943,12 +1066,13 @@ class Engine:
             )
         except fetch.NotModified:
             return self._mark(
-                src, last_attempt=now, last_success=now, last_error=None
+                src, **status(last_attempt=now, last_success=now, last_error=None)
             ) and self._schedule_stale(sid)  # True makes build_epg re-scan the cached copy
         except (fetch.FetchError, xmltv.GuideError, ValueError, OSError) as exc:
             self.schedule_tmp_path(sid).unlink(missing_ok=True)
-            self._mark(src, last_attempt=now, last_error=str(exc))
-            log.warning("guide source %s refresh failed: %s", sid, exc)
+            error = xtream.redact(str(exc), src) if own else str(exc)
+            self._mark(src, **status(last_attempt=now, last_error=error))
+            log.warning("guide source %s refresh failed: %s", sid, error)
             return False
         # Store before swapping the files: if storing fails, the transaction rolls back and
         # the previous raw guide and fragment stay in place (the caller removes the temp files).
@@ -957,18 +1081,20 @@ class Engine:
                 src,
                 scan,
                 wanted_key,
-                last_attempt=now,
-                last_success=now,
-                last_error=None,
-                etag=result.etag,
-                last_modified=result.last_modified,
-                size_bytes=result.size,
+                **status(
+                    last_attempt=now,
+                    last_success=now,
+                    last_error=None,
+                    etag=result.etag,
+                    last_modified=result.last_modified,
+                    size_bytes=result.size,
+                ),
             )
         except _SourceReplaced:
             log.info("guide source %s changed during its refresh", sid)
             return False
         except (sqlite3.Error, ValueError, OSError) as exc:
-            self._mark(src, last_attempt=now, last_error=f"Could not store guide: {exc}")
+            self._mark(src, **status(last_attempt=now, last_error=f"Could not store guide: {exc}"))
             log.warning("guide source %s store failed: %s", sid, exc)
             return False
         try:
@@ -987,9 +1113,7 @@ class Engine:
                 src,
                 check_url=False,
                 fragment_key=None,
-                etag=None,
-                last_modified=None,
-                last_error=f"Could not save guide: {exc}",
+                **status(etag=None, last_modified=None, last_error=f"Could not save guide: {exc}"),
             )
             log.warning("guide source %s file swap failed: %s", sid, exc)
             return True
@@ -1038,6 +1162,13 @@ class Engine:
         header = "#EXTM3U"
         if settings["playlist_epg_header"] and self.cfg.public_url:
             header += f' x-tvg-url="{self.cfg.public_url}/feed/{self.cfg.feed_token}/epg.xml"'
+        # The provider logins, read here only: nothing else that lists streams needs them.
+        logins = {
+            r["id"]: r
+            for r in self.db.query(
+                "SELECT id, url, username, password, account FROM sources WHERE kind = 'xtream'"
+            )
+        }
         streams = 0
         written: set[str] = set()
         tmp = self.playlist_path.with_name("playlist.m3u.tmp")
@@ -1049,6 +1180,10 @@ class Engine:
                         continue
                     directives = json.loads(row["directives"])
                     attrs = {k: m3u.xml_safe(v) for k, v in json.loads(row["attrs"]).items()}
+                    url = row["url"]
+                    if row["kind"] == "xtream":  # a playlist entry may say xtream:// too
+                        attrs.pop("_archive_days", None)
+                        url = xtream.live_url(logins[row["source_id"]], url.rpartition("/")[2])
                     lower = {k.lower() for k, v in attrs.items() if v.strip()}
                     # One id and one title per channel, the same in the guide: AIOStreams merges
                     # streams only when tvg-id and title both match, and falls back to
@@ -1080,9 +1215,7 @@ class Engine:
                     elif "tvg-logo" not in lower and ch.logo:
                         attrs["tvg-logo"] = ch.logo
                     out.write(
-                        m3u.render_entry(
-                            ch.feed_name, row["url"], attrs, directives, row["duration"]
-                        )
+                        m3u.render_entry(ch.feed_name, url, attrs, directives, row["duration"])
                     )
                     streams += 1
                     written.add(ch.key)
@@ -1100,7 +1233,7 @@ class Engine:
     def build_epg(self, force_scan: bool = False) -> dict:
         plan, wanted, wanted_key, export_ids = self._epg_plan()
         sources = self.db.query(
-            "SELECT * FROM sources WHERE kind = 'xmltv' AND enabled = 1 ORDER BY priority, id"
+            f"SELECT * FROM sources WHERE {IS_GUIDE} AND enabled = 1 ORDER BY priority, id"
         )
         errors = {}
         # Re-filter cached upstream guides whose candidate set is out of date.
@@ -1179,8 +1312,9 @@ class Engine:
         routes: dict[tuple[int, str], list[str]] = {}
         coverage: dict[str, dict] = {}
         for ch, cands, pinned in plan:
-            # A mapping picked from a specific guide tries that guide first.
-            order = sorted(sources, key=lambda s: s["id"] != pinned) if pinned else sources
+            # A mapping picked from a specific guide tries that guide first, then comes the
+            # guide of the channel's own provider, then the rest by priority.
+            order = sorted(sources, key=lambda s: (s["id"] != pinned, s["id"] not in ch.sources))
             match = next(
                 ((s["id"], c) for s in order for c in cands if (s["id"], c) in usable), None
             )
@@ -1233,19 +1367,18 @@ class Engine:
     # ============================================================ diagnostics
 
     def guide_source_status(self) -> list[dict]:
-        """Per XMLTV source: did it download and parse."""
+        """Per guide source: did it download and parse."""
         out = []
-        for src in self.db.query(
-            "SELECT * FROM sources WHERE kind = 'xmltv' ORDER BY priority, id"
-        ):
+        for src in self.db.query(f"SELECT * FROM sources WHERE {IS_GUIDE} ORDER BY priority, id"):
+            prefix = "guide_" if src["kind"] == "xtream" else ""
             out.append(
                 {
                     "id": src["id"],
                     "name": src["name"],
                     "enabled": bool(src["enabled"]),
                     "cached": self.raw_path(src["id"]).exists(),
-                    "last_success": src["last_success"],
-                    "error": src["last_error"],
+                    "last_success": src[prefix + "last_success"],
+                    "error": src[prefix + "last_error"],
                 }
             )
         return out
@@ -1274,10 +1407,10 @@ class Engine:
         not_before, not_after = self._epg_window()
         gaps = {sid: set(ids) for sid, ids in (self.db.get_kv("epg_gaps", {}) or {}).items()}
         rows = self.db.query(
-            """SELECT e.source_id, e.epg_id, e.epg_id_lc, e.display_name, e.programmes, e.first_start,
+            f"""SELECT e.source_id, e.epg_id, e.epg_id_lc, e.display_name, e.programmes, e.first_start,
                       e.last_stop, s.name AS source
                FROM epg_channels e JOIN sources s ON s.id = e.source_id
-               WHERE s.enabled = 1 AND s.kind = 'xmltv' ORDER BY s.priority, s.id"""
+               WHERE s.enabled = 1 AND {IS_GUIDE} ORDER BY s.priority, s.id"""
         )
         by_id: dict[str, list] = {}
         for r in rows:
@@ -1521,38 +1654,60 @@ class Engine:
     def _execute_stages(
         self, refresh_ids: set[int], do_playlist: bool, refresh_metadata: bool
     ) -> None:
-        m3u_changed = xmltv_changed = False
+        channels_changed = guides_changed = False
         if refresh_ids:
             placeholders = ",".join("?" * len(refresh_ids))
-            sources = self.db.query(
-                f"SELECT * FROM sources WHERE id IN ({placeholders}) ORDER BY kind, priority, id",
+            sources = self.db.query(  # channel lists before guides
+                f"SELECT * FROM sources WHERE id IN ({placeholders})"
+                " ORDER BY kind = 'xmltv', priority, id",
                 list(refresh_ids),
             )
             for src in sources:
-                sid = src["id"]
+                sid, kind = src["id"], src["kind"]
+                error_column = "last_error"
                 self.current_job = f"Refreshing {src['name']}"
                 try:
-                    if src["kind"] == "m3u":
-                        m3u_changed |= self.refresh_m3u(src)
-                    else:
-                        try:
-                            xmltv_changed |= self.refresh_xmltv(src)
-                        finally:
-                            self._cleanup_tmp(sid)
-                except Exception as exc:
-                    log.exception("source %s refresh failed", sid)
+                    if kind == "m3u":
+                        channels_changed |= self.refresh_m3u(src)
+                        continue
+                    if kind == "xtream":
+                        if not self.refresh_xtream(src):
+                            continue  # no guide from a provider that gave no channels
+                        channels_changed = True
+                        if not src["use_guide"]:
+                            continue
+                        error_column = "guide_last_error"
                     try:
-                        self._mark(src, last_attempt=time.time(), last_error=str(exc))
-                    except Exception:
-                        log.exception("could not save refresh error for source %s", sid)
-        if m3u_changed or refresh_metadata:
+                        guides_changed |= self.refresh_xmltv(src)
+                    finally:
+                        self._cleanup_tmp(sid)
+                except Exception as exc:
+                    if kind == "xtream":  # no traceback: it could quote an address with the login
+                        message = xtream.redact(str(exc), src)
+                        log.error(
+                            "source %s refresh failed: %s: %s", sid, type(exc).__name__, message
+                        )
+                    else:
+                        message = str(exc)
+                        log.exception("source %s refresh failed", sid)
+                    try:
+                        attempt = error_column.replace("error", "attempt")
+                        self._mark(src, **{attempt: time.time(), error_column: message})
+                    except Exception as failed:
+                        # Named, not traced: the chained traceback would quote `exc`.
+                        log.error(
+                            "could not save refresh error for source %s: %s",
+                            sid,
+                            type(failed).__name__,
+                        )
+        if channels_changed or refresh_metadata:
             self.current_job = "Refreshing language metadata"
             try:
                 self.refresh_languages()
             except Exception:
                 log.exception("language metadata refresh failed")
             do_playlist = True
-        if do_playlist or m3u_changed:
+        if do_playlist:
             self.current_job = "Building playlist"
             try:
                 self.build_playlist()
@@ -1561,10 +1716,10 @@ class Engine:
         with self._cond:
             epg_due = self._pending_epg_at is not None and self._pending_epg_at <= time.time()
             force = self._force_epg_scan
-            if epg_due or m3u_changed or xmltv_changed:
+            if epg_due or channels_changed or guides_changed:
                 self._pending_epg_at = None
                 self._force_epg_scan = False
-        if epg_due or m3u_changed or xmltv_changed:
+        if epg_due or channels_changed or guides_changed:
             self.current_job = "Building guide"
             try:
                 self.build_epg(force_scan=force)

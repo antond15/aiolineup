@@ -1,0 +1,169 @@
+import io
+import json
+import unittest
+
+from aiolineup import m3u, xtream
+
+SRC = {
+    "url": "http://tv.example:8080/base",
+    "username": "me@x",
+    "password": "S3cret/p w?&",
+    "account": json.dumps({"allowed_output_formats": ["m3u8", "ts"]}),
+}
+
+
+def reader(text: str, size: int = 3):
+    """read(n) that hands out `size` characters at a time, so values straddle chunks."""
+    stream = io.StringIO(text)
+    return lambda n: stream.read(size)
+
+
+class AddressTests(unittest.TestCase):
+    def test_the_login_is_quoted_in_every_address(self):
+        login = "username=me%40x&password=S3cret%2Fp%20w%3F%26"
+        self.assertEqual(xtream.api_url(SRC), f"{SRC['url']}/player_api.php?{login}")
+        self.assertEqual(
+            xtream.api_url(SRC, "get_live_streams"),
+            f"{SRC['url']}/player_api.php?{login}&action=get_live_streams",
+        )
+        self.assertEqual(xtream.guide_url(SRC), f"{SRC['url']}/xmltv.php?{login}")
+        self.assertEqual(
+            xtream.live_url(SRC, "7"),
+            f"{SRC['url']}/live/me%40x/S3cret%2Fp%20w%3F%26/7.m3u8",
+        )
+
+    def test_a_live_address_is_mpeg_ts_without_hls(self):
+        for account in (None, "{}", '{"allowed_output_formats": ["ts"]}'):
+            self.assertTrue(xtream.live_url({**SRC, "account": account}, "7").endswith("/7.ts"))
+
+    def test_redact_hides_the_password_in_both_forms(self):
+        text = f"cannot open {xtream.api_url(SRC)} with {SRC['password']}"
+        out = xtream.redact(text, SRC)
+        self.assertNotIn("S3cret", out)
+        self.assertEqual(out.count("***"), 2)
+
+
+class AccountTests(unittest.TestCase):
+    def answer(self, **user):
+        user = {"auth": 1, "status": "Active", "username": "me", "password": "pw", **user}
+        return json.dumps({"user_info": user, "server_info": {"timezone": "Europe/Prague"}})
+
+    def test_only_the_named_fields_are_kept(self):
+        kept, refusal = xtream.account(
+            self.answer(
+                exp_date="1800000000",
+                max_connections="2",
+                allowed_output_formats=["M3U8", "ts", "bad one"],
+            )
+        )
+        self.assertIsNone(refusal)
+        self.assertEqual(
+            kept,
+            {
+                "status": "Active",
+                "exp_date": 1800000000,
+                "max_connections": 2,
+                "allowed_output_formats": ["m3u8", "ts"],
+                "timezone": "Europe/Prague",
+            },
+        )
+
+    def test_no_expiry(self):
+        for value in (None, "", 0, "0", "soon"):
+            self.assertIsNone(xtream.account(self.answer(exp_date=value))[0]["exp_date"])
+
+    def test_refusals(self):
+        for changes in ({"auth": 0}, {"auth": None}, {"status": "Expired"}, {"status": "Banned"}):
+            with self.subTest(changes):
+                self.assertIn("refused", xtream.account(self.answer(**changes))[1])
+        for changes in ({"auth": "1"}, {"status": "active"}, {"status": None}):
+            with self.subTest(changes):
+                self.assertIsNone(xtream.account(self.answer(**changes))[1])
+
+    def test_other_answers_are_refused_without_quoting_them(self):
+        for text in ("<html>secret</html>", "[]", "{}", '{"user_info": 3}', "[" * 100_000):
+            with self.subTest(text[:20]), self.assertRaisesRegex(ValueError, "did not answer"):
+                xtream.account(text)
+
+
+class ListTests(unittest.TestCase):
+    def values(self, text):
+        return list(xtream.iter_values(reader(text)))
+
+    def test_arrays_keyed_objects_and_null(self):
+        items = [{"a": "x" * 20}, 12345, "t", None]
+        self.assertEqual(self.values(json.dumps(items)), items)
+        keyed = {str(i): v for i, v in enumerate(items)}
+        self.assertEqual(self.values(" " + json.dumps(keyed, indent=2)), items)
+        for text in ("null", "[]", "{}", " [ ] "):
+            self.assertEqual(self.values(text), [])
+
+    def test_anything_else_is_an_error(self):
+        for text in ("", "<html>", "3", '"a"', "[{}", '{"a" 1}', "[{]"):
+            with self.subTest(text), self.assertRaises(ValueError):
+                self.values(text)
+
+    def test_an_endless_entry_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "too large"):
+            list(xtream.iter_values(reader('["' + "a" * (5 << 20), 1 << 18)))
+
+    def test_categories(self):
+        stats = m3u.ParseStats()
+        text = json.dumps(
+            [
+                {"category_id": "1", "category_name": "A;B|C"},
+                {"category_id": 2, "category_name": " News\n"},
+                {"category_id": "3"},
+                "junk",
+            ]
+        )
+        self.assertEqual(xtream.category_names(reader(text), stats), {"1": "A,B - C", "2": "News"})
+        self.assertEqual(stats.skipped, 2)
+
+    def test_live_streams(self):
+        stats = m3u.ParseStats()
+        names = {"1": "Films", "2": "HD"}
+        items = [
+            {
+                "stream_id": 10,
+                "name": "FilmBox [CZ]",
+                "stream_icon": "http://i/x.png",
+                "epg_channel_id": "FilmBox.cz",
+                "category_id": "2",
+                "category_ids": [1, 2, 9],
+                "tv_archive": 1,
+                "tv_archive_duration": "3",
+            },
+            {"stream_id": "11", "name": "Bad\x00 \ud800name", "category_id": "2"},
+            {"stream_id": 12, "name": "", "epg_channel_id": "e.cz", "tv_archive_duration": 3},
+            {"stream_id": 13, "name": "Off", "tv_archive": "0", "tv_archive_duration": 5},
+            {"stream_id": 0, "name": "zero"},
+            {"stream_id": "1.5", "name": "half"},
+            {"stream_id": True, "name": "bool"},
+            {"stream_id": 14},
+            None,
+        ]
+        out = list(xtream.live_streams(reader(json.dumps(items)), names, stats))
+        self.assertEqual(
+            out,
+            [
+                (
+                    10,
+                    "FilmBox [CZ]",
+                    {
+                        "tvg-id": "FilmBox.cz",
+                        "tvg-logo": "http://i/x.png",
+                        "group-title": "Films;HD",
+                        "_archive_days": "3",
+                    },
+                ),
+                (11, "Bad name", {"group-title": "HD"}),
+                (12, "e.cz", {"tvg-id": "e.cz"}),
+                (13, "Off", {}),
+            ],
+        )
+        self.assertEqual(stats.skipped, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1378,6 +1378,84 @@ class XtreamSourceTests(WebCase):
         self.assertEqual(self.call("PUT", f"/api/sources/{out[1]['id']}", body)[0], 400)
 
 
+class XtreamCatalogueApiTests(WebCase):
+    """What the API says about a provider's channels and guide, never with its password."""
+
+    KEY = "xc:tv.example:7"
+
+    def setUp(self):
+        self.cookie = self.login()
+        self.addCleanup(self.reset)
+        with self.env.db.conn() as c:
+            c.execute(
+                "INSERT INTO sources (id, kind, name, url, created_at, username, password,"
+                " provider_key, use_guide, account, guide_last_error, guide_item_count)"
+                " VALUES (50, 'xtream', 'Provider', 'http://tv.example', 0, 'me', 'S3cret',"
+                " 'tv.example', 1, ?, 'broken', 1)",
+                (json.dumps({"exp_date": 1900000000, "status": "Active"}),),
+            )
+            c.execute(
+                "INSERT INTO streams (source_id, pos, channel_key, title, url, duration, attrs,"
+                " directives) VALUES (50, 0, ?, 'Film', 'xtream://50/7', '-1', '{}', '[]')",
+                (self.KEY,),
+            )
+            c.execute(
+                "INSERT INTO epg_channels (source_id, epg_id, epg_id_lc, display_name, programmes)"
+                " VALUES (50, 'film.cz', 'film.cz', 'Film', 2)"
+            )
+        self.env.engine.invalidate_catalog()
+        self.call("POST", "/api/selection", {"select": [self.KEY]})
+
+    def reset(self):
+        self.call("POST", "/api/selection", {"deselect": [self.KEY]})
+        with self.env.db.conn() as c:
+            c.execute("DELETE FROM sources WHERE id = 50")
+            c.execute("DELETE FROM epg_mappings")
+        self.env.db.set_kv("epg_coverage", {})
+        self.env.engine.invalidate_catalog()
+
+    def call(self, method, path, body=None):
+        resp, data = self.request(method, path, body, H, self.cookie)
+        self.assertNotIn(b"S3cret", data)
+        return resp.status, json.loads(data)
+
+    def source(self, path):
+        return next(s for s in self.call("GET", path)[1]["sources"] if s["id"] == 50)
+
+    def test_sources_count_channels_and_guide_apart(self):
+        self.env.db.set_kv("epg_coverage", {self.KEY: {"source_id": 50, "epg_id": "film.cz"}})
+        src = self.source("/api/sources")
+        self.assertEqual((src["channels_used"], src["guide_used"]), (1, 1))
+        self.assertEqual((src["expires"], src["guide_last_error"]), (1900000000, "broken"))
+        self.assertNotIn("account", src)
+
+    def test_overview_has_the_expiry_and_the_guide_error(self):
+        src = self.source("/api/overview")
+        self.assertEqual((src["expires"], src["guide_last_error"]), (1900000000, "broken"))
+        self.assertNotIn("account", src)
+
+    def test_the_stream_is_named_by_its_id(self):
+        _, out = self.call("GET", f"/api/channel?key={self.KEY}")
+        stream = out["feed_streams"][0]
+        self.assertEqual((stream["url"], stream["stream_id"]), (None, "7"))
+
+    def test_the_providers_guide_can_be_searched_and_picked(self):
+        _, out = self.call("GET", "/api/epg/search?q=film")
+        self.assertIn(50, [r["source_id"] for r in out["results"]])
+        body = {"key": self.KEY, "epg_id": "film.cz", "source_id": 50}
+        self.assertEqual(self.call("PUT", "/api/epg/mapping", body)[0], 200)
+        _, epg = self.call("GET", "/api/epg")
+        self.assertTrue(epg["has_sources"])
+        self.assertIn(50, [s["id"] for s in epg["guide_sources"]])
+        # Switching the guide off takes it out of the search, but the mapping keeps its name.
+        with self.env.db.conn() as c:
+            c.execute("UPDATE sources SET use_guide = 0 WHERE id = 50")
+        self.assertEqual(self.call("PUT", "/api/epg/mapping", body)[0], 400)
+        _, epg = self.call("GET", "/api/epg")
+        row = next(r for r in epg["channels"] if r["key"] == self.KEY)
+        self.assertEqual(row["mapping_source"], "Provider")
+
+
 class PublicUrlConfigTests(unittest.TestCase):
     def test_unusable_public_url_is_ignored(self):
         cases = {

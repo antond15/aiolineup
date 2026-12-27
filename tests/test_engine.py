@@ -1913,6 +1913,282 @@ class StreamingMemoryTests(unittest.TestCase):
             env.close()
 
 
+PROVIDER = "http://tv.example:8080"
+LOGIN_QUERY = "username=me&password=S3cret%2Fpw"
+
+
+class XtreamTests(unittest.TestCase):
+    def setUp(self):
+        self.env = TempEnv()
+        self.engine = self.env.engine
+        self.db = self.env.db
+        self.db.set_kv("settings", {"enrich_languages": False})
+        self.add_source(1, "Provider", "me", "S3cret/pw")
+        self.up = FakeUpstream().__enter__()
+        self.serve()
+
+    def tearDown(self):
+        self.up.__exit__()
+        self.env.close()
+
+    def add_source(self, sid, name, username, password, priority=100, use_guide=1):
+        with self.db.conn() as c:
+            c.execute(
+                "INSERT INTO sources (id, kind, name, url, priority, created_at, username, password,"
+                " provider_key, use_guide) VALUES (?, 'xtream', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    sid,
+                    name,
+                    PROVIDER,
+                    priority,
+                    time.time(),
+                    username,
+                    password,
+                    "tv.example:8080",
+                    use_guide,
+                ),
+            )
+
+    def serve(
+        self,
+        streams=None,
+        user=None,
+        query=LOGIN_QUERY,
+        guide_text=None,
+        formats=("m3u8", "ts"),
+    ):
+        api = f"{PROVIDER}/player_api.php?{query}"
+        if streams is None:
+            streams = [
+                {
+                    "stream_id": 7,
+                    "name": "Film [CZ]",
+                    "epg_channel_id": "Film.cz",
+                    "category_ids": [1],
+                    "tv_archive": 1,
+                    "tv_archive_duration": 3,
+                },
+                {"stream_id": 8, "name": "Film [SK]", "epg_channel_id": "film.cz"},
+            ]
+        info = {
+            "auth": 1,
+            "status": "Active",
+            "username": "me",
+            "password": "S3cret/pw",
+            "exp_date": "1900000000",
+            "allowed_output_formats": list(formats),
+            **(user or {}),
+        }
+        self.up.content[api] = json.dumps({"user_info": info}).encode()
+        self.up.content[f"{api}&action=get_live_categories"] = (
+            b'[{"category_id": "1", "category_name": "Movies"}]'
+        )
+        self.up.content[f"{api}&action=get_live_streams"] = json.dumps(streams).encode()
+        if guide_text is None:
+            guide_text = guide({"film.cz": [(xt(-1), xt(1), "Provider programme")]})
+        self.up.content[f"{PROVIDER}/xmltv.php?{query}"] = guide_text.encode()
+
+    def refresh(self, *ids):
+        self.engine._execute(set(ids or (1,)), True, False)
+
+    def source(self, sid=1):
+        return self.db.one("SELECT * FROM sources WHERE id = ?", (sid,))
+
+    def playlist(self) -> list[m3u.Entry]:
+        return list(m3u.parse(self.engine.playlist_path.read_text().splitlines()))
+
+    def titles(self) -> list[str]:
+        root = ET.parse(self.engine.epg_path).getroot()
+        return [p.findtext("title") for p in root.iter("programme")]
+
+    def test_channels_feeds_and_guide(self):
+        self.refresh()
+        src = self.source()
+        self.assertIsNone(src["last_error"])
+        self.assertIsNone(src["guide_last_error"])
+        self.assertEqual((src["item_count"], src["guide_item_count"]), (2, 1))
+        self.assertGreater(src["guide_size_bytes"], 0)
+        self.assertEqual(
+            json.loads(src["account"]),
+            {
+                "status": "Active",
+                "exp_date": 1900000000,
+                "max_connections": None,
+                "allowed_output_formats": ["m3u8", "ts"],
+                "timezone": None,
+            },
+        )
+        catalog = self.engine.catalog()
+        self.assertEqual(sorted(catalog), ["xc:tv.example:8080:7", "xc:tv.example:8080:8"])
+        first = catalog["xc:tv.example:8080:7"]
+        self.assertEqual((first.name, first.tvg_id), ("Film [CZ]", "Film.cz"))
+        self.assertEqual((first.categories, first.countries), (["Movies"], ["CZ"]))
+        stored = [r["url"] for r in self.db.query("SELECT url FROM streams ORDER BY pos")]
+        self.assertEqual(stored, ["xtream://1/7", "xtream://1/8"])
+        rows = self.engine.channel_streams(first.key)
+        self.assertNotIn("S3cret", json.dumps([dict(row) for _, row, _ in rows]))
+
+        self.engine.set_selection(sorted(catalog), [])
+        self.refresh()
+        out = self.playlist()
+        self.assertEqual(
+            [e.url for e in out],
+            [f"{PROVIDER}/live/me/S3cret%2Fpw/{n}.m3u8" for n in (7, 8)],
+        )
+        # One guide id on two channels: the exported ids stay apart.
+        self.assertEqual([e.tvg_id for e in out], ["Film.cz", "film.cz~2"])
+        self.assertNotIn("_archive_days", self.engine.playlist_path.read_text())
+        self.assertEqual(self.titles(), ["Provider programme"] * 2)
+
+    def test_mpeg_ts_when_hls_is_not_allowed(self):
+        self.serve(formats=["ts"])
+        self.refresh()
+        self.engine.set_selection(["xc:tv.example:8080:7"], [])
+        self.refresh()
+        self.assertEqual(self.playlist()[0].url, f"{PROVIDER}/live/me/S3cret%2Fpw/7.ts")
+
+    def test_a_playlist_may_say_xtream_too(self):
+        with self.db.conn() as c:
+            c.execute(
+                "INSERT INTO sources (id, kind, name, url, created_at)"
+                " VALUES (2, 'm3u', 'A', 'https://a/a.m3u', 0)"
+            )
+        self.up.content["https://a/a.m3u"] = (
+            b'#EXTM3U\n#EXTINF:-1 _archive_days="2",Odd\nxtream://1/7\n'
+        )
+        self.refresh(2)
+        self.engine.set_selection(["name:odd"], [])
+        self.refresh(2)
+        entry = self.playlist()[0]
+        self.assertEqual((entry.url, entry.attr("_archive_days")), ("xtream://1/7", "2"))
+
+    def test_two_logins_share_the_channels(self):
+        self.add_source(2, "Spare", "other", "second", priority=200, use_guide=0)
+        self.serve(query="username=other&password=second")
+        self.refresh(1, 2)
+        ch = self.engine.catalog()["xc:tv.example:8080:7"]
+        self.assertEqual((ch.sources, ch.streams), ([1, 2], 2))
+        self.engine.set_selection([ch.key], [])
+        self.refresh(1, 2)
+        self.assertEqual(
+            [e.url.split("/live/")[1] for e in self.playlist()],
+            ["me/S3cret%2Fpw/7.m3u8", "other/second/7.m3u8"],
+        )
+
+    def test_refusal_and_empty_list_keep_what_was_there(self):
+        self.refresh()
+        guide_at = self.source()["guide_last_success"]
+        for serve, error in (
+            ({"user": {"status": "Expired"}}, "the account is Expired"),
+            ({"user": {"auth": 0}}, "refused the login"),
+            ({"streams": []}, "no channels"),
+        ):
+            with self.subTest(error):
+                self.serve(**serve)
+                self.up.calls.clear()
+                self.refresh()
+                src = self.source()
+                self.assertIn(error, src["last_error"])
+                self.assertEqual(
+                    json.loads(src["account"])["status"],
+                    serve.get("user", {}).get("status", "Active"),
+                )
+                self.assertEqual((src["item_count"], src["guide_last_success"]), (2, guide_at))
+                self.assertEqual(len(self.engine.catalog()), 2)
+                self.assertFalse([u for u in self.up.calls if "xmltv.php" in u])
+
+    def test_malformed_entries_are_counted(self):
+        self.serve(streams={"a": {"stream_id": 7, "name": "One"}, "b": {"name": "no id"}})
+        self.refresh()
+        self.assertEqual(self.source()["last_error"], "Skipped 1 malformed entries.")
+        self.assertEqual(self.source()["item_count"], 1)
+
+    def test_a_failing_guide_leaves_the_channel_status_alone(self):
+        self.serve(guide_text="<html></html>")
+        self.refresh()
+        src = self.source()
+        self.assertIsNone(src["last_error"])
+        self.assertIsNotNone(src["last_success"])
+        self.assertIn("Not an XMLTV document", src["guide_last_error"])
+        status = self.engine.guide_source_status()
+        self.assertEqual([(s["id"], s["cached"]) for s in status], [(1, False)])
+
+    def test_the_guide_switched_off(self):
+        with self.db.conn() as c:
+            c.execute("UPDATE sources SET use_guide = 0")
+        self.refresh()
+        self.assertFalse([u for u in self.up.calls if "xmltv.php" in u])
+        self.assertEqual(self.engine.guide_source_status(), [])
+
+    def test_the_password_reaches_no_status_and_no_log(self):
+        leaky = fetch.FetchError(f"cannot open {PROVIDER}/?{LOGIN_QUERY} for S3cret/pw")
+        for url in list(self.up.content):
+            for failure in (leaky, RuntimeError(str(leaky))):
+                with self.subTest(url=url, failure=type(failure).__name__):
+                    self.serve()
+                    self.up.content[url] = failure
+                    with self.assertLogs("aiolineup", "INFO") as logs:
+                        self.refresh()
+                    src = self.source()
+                    errors = f"{src['last_error']} {src['guide_last_error']}"
+                    self.assertIn("***", errors)
+                    self.assertNotIn("S3cret", errors + "\n".join(logs.output))
+
+    def test_a_source_edited_during_its_refresh_stores_nothing(self):
+        real = self.up.download_to_file
+
+        def edit_then_download(url, dest, **kw):
+            if url.endswith("get_live_streams"):
+                with self.db.conn() as c:
+                    c.execute("UPDATE sources SET password = 'changed'")
+            return real(url, dest, **kw)
+
+        with mock.patch.object(fetch, "download_to_file", edit_then_download):
+            self.refresh()
+        self.assertIsNone(self.source()["last_success"])
+        self.assertEqual(self.db.one("SELECT count(*) n FROM streams")["n"], 0)
+
+    def test_the_channels_own_guide_comes_before_priority(self):
+        with self.db.conn() as c:
+            c.execute(
+                "INSERT INTO sources (id, kind, name, url, priority, created_at)"
+                " VALUES (2, 'xmltv', 'Other', 'https://g/g.xml', 1, 0)"
+            )
+        self.up.content["https://g/g.xml"] = guide(
+            {"film.cz": [(xt(-1), xt(1), "Other programme")]}
+        ).encode()
+        self.serve(streams=[{"stream_id": 7, "name": "Film", "epg_channel_id": "film.cz"}])
+        self.refresh(1, 2)
+        key = "xc:tv.example:8080:7"
+        self.engine.set_selection([key], [])
+        self.refresh(1, 2)
+        self.assertEqual(self.titles(), ["Provider programme"])
+        with self.db.conn() as c:  # a manual match still wins
+            c.execute("INSERT INTO epg_mappings VALUES (?, 'film.cz', 2)", (key,))
+        self.engine.build_epg()
+        self.assertEqual(self.titles(), ["Other programme"])
+
+    def test_the_channel_list_is_refreshed_before_guides(self):
+        with self.db.conn() as c:
+            c.execute(
+                "INSERT INTO sources (id, kind, name, url, priority, created_at)"
+                " VALUES (2, 'xmltv', 'Other', 'https://g/g.xml', 1, 0)"
+            )
+        self.refresh(1, 2)
+        self.assertLess(
+            self.up.calls.index(f"{PROVIDER}/player_api.php?{LOGIN_QUERY}"),
+            self.up.calls.index("https://g/g.xml"),
+        )
+
+    def test_languages_look_up_the_guide_id(self):
+        self.db.set_kv("settings", {"enrich_languages": True, "metadata_url": "https://m/f.json"})
+        self.up.content["https://m/f.json"] = (
+            b'[{"channel": "Film.cz", "id": "SD", "is_main": true, "languages": ["ces"]}]'
+        )
+        self.refresh()
+        self.assertEqual(self.engine.catalog()["xc:tv.example:8080:7"].languages, ["ces"])
+
+
 class WorkerTests(unittest.TestCase):
     def test_requests_coalesce_and_run_serially(self):
         env = TempEnv()

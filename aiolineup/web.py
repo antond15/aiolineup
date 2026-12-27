@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__, backup, m3u, rules, updates, xmltv
 from .config import Config, _persistent_secret
-from .engine import MAX_NUMBER, Busy, Engine, feed_warnings
+from .engine import IS_GUIDE, MAX_NUMBER, Busy, Engine, feed_warnings
 
 log = logging.getLogger("aiolineup.http")
 
@@ -77,6 +77,14 @@ def _wants_gzip(header: str) -> bool:
                     quality = 0.0
         return quality > 0
     return False
+
+
+def _with_expiry(row) -> dict:
+    """A sources row as the API sends it: of the provider's account only the expiry date."""
+    out = dict(row)
+    account = out.pop("account")
+    out["expires"] = json.loads(account).get("exp_date") if account else None
+    return out
 
 
 class HTTPError(Exception):
@@ -513,9 +521,10 @@ class Handler(BaseHTTPRequestHandler):
         catalog = engine.catalog()
         selected = engine.selected_keys()
         sources = [
-            dict(r)
+            _with_expiry(r)
             for r in self.app.db.query(
-                "SELECT id, kind, name, enabled, last_success, last_error, last_attempt FROM sources ORDER BY kind, priority, id"
+                "SELECT id, kind, name, enabled, last_success, last_error, last_attempt, use_guide,"
+                " guide_last_success, guide_last_error, account FROM sources ORDER BY kind, priority, id"
             )
         ]
         playlist = self.app.db.get_kv("playlist_stats", {}) or {}
@@ -666,11 +675,14 @@ class Handler(BaseHTTPRequestHandler):
         urls: set[str] = set()
         for sig, row, on in engine.channel_streams(key, prefs):
             url = row["url"].strip().split("|", 1)[0]
+            # An xtream stream is named by its id: its address would hold the login.
+            xtream_id = url.rpartition("/")[2] if row["kind"] == "xtream" else None
             feed_streams.append(
                 {
                     "sig": sig,
                     "source": row["source"],
-                    "url": row["url"],
+                    "url": None if xtream_id else row["url"],
+                    "stream_id": xtream_id,
                     "directives": json.loads(row["directives"]),
                     "on": on,
                     "url_repeat": url in urls,
@@ -827,13 +839,16 @@ class Handler(BaseHTTPRequestHandler):
         rows = self.app.db.query(
             # Never the password: only whether there is one.
             "SELECT id, kind, name, url, enabled, priority, last_attempt, last_success, last_error,"
-            " item_count, size_bytes, username, password IS NOT NULL AS has_password, use_guide"
+            " item_count, size_bytes, username, password IS NOT NULL AS has_password, use_guide,"
+            " account, guide_last_attempt, guide_last_success, guide_last_error, guide_item_count,"
+            " guide_size_bytes"
             " FROM sources ORDER BY kind, priority, id"
         )
         pending = set(self.app.engine.pending()["refresh"])
-        # Selected channels each enabled source feeds: a playlist that has a stream for
-        # the channel, the one guide the last EPG build took its programmes from.
-        used = {
+        # Selected channels each enabled source feeds: a playlist or provider that has a
+        # stream for the channel, the one guide the last EPG build took its programmes from.
+        # An xtream source is both, so the two are counted apart.
+        listed = {
             r["source_id"]: r["n"]
             for r in self.app.db.query(
                 """SELECT s.source_id, COUNT(DISTINCT s.channel_key) AS n
@@ -842,16 +857,19 @@ class Handler(BaseHTTPRequestHandler):
             )
         }
         selected = self.app.engine.selected_keys()
+        guided: dict[int, int] = {}
         for key, cov in (self.app.db.get_kv("epg_coverage", {}) or {}).items():
             if key in selected:
-                used[cov["source_id"]] = used.get(cov["source_id"], 0) + 1
+                guided[cov["source_id"]] = guided.get(cov["source_id"], 0) + 1
         out = []
         for r in rows:
-            d = dict(r)
+            d = _with_expiry(r)
             d["has_password"] = bool(r["has_password"])
             d["use_guide"] = bool(r["use_guide"])
             d["pending"] = r["id"] in pending
+            used = guided if r["kind"] == "xmltv" else listed
             d["channels_used"] = used.get(r["id"], 0) if r["enabled"] else None
+            d["guide_used"] = guided.get(r["id"], 0) if r["enabled"] and r["use_guide"] else None
             out.append(d)
         self.send_json({"sources": out, "job": self.app.engine.current_job})
 
@@ -950,10 +968,14 @@ class Handler(BaseHTTPRequestHandler):
         mapping_rows = self.app.db.query("SELECT * FROM epg_mappings")
         mappings = {r["channel_key"]: r["epg_id"] for r in mapping_rows}
         mapping_sources = {r["channel_key"]: r["source_id"] for r in mapping_rows}
+        # Both kinds, whatever the guide switch says: a mapping outlives it.
         sources = {
             r["id"]: r["name"]
-            for r in self.app.db.query("SELECT id, name FROM sources WHERE kind = 'xmltv'")
+            for r in self.app.db.query(
+                "SELECT id, name FROM sources WHERE kind IN ('xmltv', 'xtream')"
+            )
         }
+        guide_sources = engine.guide_source_status()
         rows = []
         selections = self.app.db.query(
             "SELECT channel_key, name, number FROM selections ORDER BY added_at, channel_key"
@@ -1005,8 +1027,8 @@ class Handler(BaseHTTPRequestHandler):
                     for k, v in stats.items()
                     if k not in ("channels", "duplicates", "outside_window")
                 },
-                "has_sources": bool(sources),
-                "guide_sources": engine.guide_source_status(),
+                "has_sources": bool(guide_sources),
+                "guide_sources": guide_sources,
                 "feed_warnings": feed_warnings(
                     self.app.db.get_kv("playlist_stats", {}) or {},
                     stats,
@@ -1026,9 +1048,9 @@ class Handler(BaseHTTPRequestHandler):
 
         compact = like(re.sub(r"[\s\-_.]+", "", term))
         rows = self.app.db.query(
-            """SELECT e.epg_id, e.display_name, e.programmes, s.name AS source, e.source_id
+            f"""SELECT e.epg_id, e.display_name, e.programmes, s.name AS source, e.source_id
                FROM epg_channels e JOIN sources s ON s.id = e.source_id
-               WHERE s.enabled = 1 AND s.kind = 'xmltv' AND (
+               WHERE s.enabled = 1 AND {IS_GUIDE} AND (
                      e.epg_id_lc LIKE ?1 ESCAPE '\\' OR fold(e.display_name) LIKE ?1 ESCAPE '\\'
                   OR replace(e.epg_id_lc, '.', '') LIKE ?2 ESCAPE '\\'
                   OR replace(replace(fold(e.display_name), ' ', ''), '-', '') LIKE ?2 ESCAPE '\\')
@@ -1051,7 +1073,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (
                     type(source_id) is not int
                     or not c.execute(
-                        "SELECT 1 FROM sources WHERE id = ? AND kind = 'xmltv'", (source_id,)
+                        f"SELECT 1 FROM sources WHERE id = ? AND {IS_GUIDE}", (source_id,)
                     ).fetchone()
                 ):
                     raise HTTPError(400, "Unknown guide source.")
