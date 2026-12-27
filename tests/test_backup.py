@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from aiolineup import __version__, backup, rules
+from aiolineup import __version__, backup
 from aiolineup.web import serve
 from tests.helpers import PLAYLIST_A, PLAYLIST_B, TempEnv, guide, write_gz
 from tests.test_engine import FakeUpstream, xt
@@ -509,13 +509,7 @@ XTREAM = {
 
 
 class XtreamTests(BackupCase):
-    """The login and provider key of an xtream source, with the kind switched on."""
-
-    def setUp(self):
-        super().setUp()
-        patch = mock.patch.object(rules, "XTREAM_ENABLED", True)
-        patch.start()
-        self.addCleanup(patch.stop)
+    """The login and provider key of an xtream source."""
 
     def document(self, **changes) -> dict:
         doc = json.loads(self.export())
@@ -562,10 +556,6 @@ class XtreamTests(BackupCase):
             with self.subTest(field):
                 self.refused(json.dumps(doc).encode(), 400, "sources[0]")
 
-    def test_xtream_is_refused_while_it_is_switched_off(self):
-        with mock.patch.object(rules, "XTREAM_ENABLED", False):
-            self.refused(json.dumps(self.document()).encode(), 400, "sources[4].kind")
-
 
 class Version1Tests(BackupCase):
     def version_1(self) -> dict:
@@ -602,8 +592,7 @@ class Version1Tests(BackupCase):
     def test_a_version_1_file_cannot_bring_an_xtream_source(self):
         doc = self.version_1()
         doc["sources"][0]["kind"] = "xtream"
-        with mock.patch.object(rules, "XTREAM_ENABLED", True):
-            self.refused(json.dumps(doc).encode(), 400, "sources[0]")
+        self.refused(json.dumps(doc).encode(), 400, "sources[0]")
 
 
 class WorkerLockTests(unittest.TestCase):

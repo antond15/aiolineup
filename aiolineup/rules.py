@@ -16,9 +16,6 @@ from .engine import MAX_CATEGORIES
 UNSAFE_TEXT_RE = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff\U0000fffe\U0000ffff]")
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
-# Off until the worker can refresh an xtream source. Both ways to add one, the source API and
-# the backup import, take the kind through source_fields, so this one switch closes them.
-XTREAM_ENABLED = False
 # Addresses providers hand out, and the query parameters they carry.
 _XTREAM_FILES = ("player_api.php", "get.php", "xmltv.php")
 _XTREAM_PARAMS = {"username", "password", "type", "output", "action"}
@@ -149,10 +146,9 @@ def source_fields(data: dict, partial: bool, kind: str | None = None) -> dict:
         url = "" if raw_url is None else _require_text(raw_url, "URL")
         fields["url"] = fetch.validate_url(url)
     if "kind" in data or not partial:
-        kinds = ("m3u", "xmltv", "xtream") if XTREAM_ENABLED else ("m3u", "xmltv")
         kind = data.get("kind")
-        if kind not in kinds:
-            raise ValueError(f"Kind must be {', '.join(kinds[:-1])} or {kinds[-1]}.")
+        if kind not in ("m3u", "xmltv", "xtream"):
+            raise ValueError("Kind must be m3u, xmltv or xtream.")
         fields["kind"] = kind
     if "enabled" in data:
         if type(data["enabled"]) is not bool:

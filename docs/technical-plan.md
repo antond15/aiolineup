@@ -53,8 +53,7 @@ re-scanned from its cached copy once its schedule is 12 hours old. Channel ident
 stream is a duplicate only when URL and directives match (`#EXTGRP` is a category, not a
 directive, and is ignored).
 
-Xtream sources (schema 8, not yet available: `rules.XTREAM_ENABLED` is off, so the source API and
-the backup import refuse the kind until the worker can refresh one). `sources.url` is the
+Xtream sources (schema 8). `sources.url` is the
 provider's base address without the login; `username` and `password` are columns of their own, and
 the API returns the name and `has_password`, never the password. A pasted `player_api.php`,
 `get.php` or `xmltv.php` address is cut to its base and its login moved to those columns; any other

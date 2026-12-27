@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 from urllib.parse import quote
 
-from aiolineup import config, rules, web
+from aiolineup import config, web
 from aiolineup import engine as engine_mod
 from aiolineup.web import serve
 from tests.helpers import TempEnv
@@ -1200,15 +1200,12 @@ class WebApiTests(WebCase):
 
 
 class XtreamSourceTests(WebCase):
-    """The source API's rules for a provider login, with the kind switched on."""
+    """The source API's rules for a provider login."""
 
     LOGIN = {"url": "http://tv.example:8080/", "username": "me", "password": "S3cret/pw"}
 
     def setUp(self):
         self.cookie = self.login()
-        patch = mock.patch.object(rules, "XTREAM_ENABLED", True)
-        patch.start()
-        self.addCleanup(patch.stop)
         self.addCleanup(self.reset)
         self.replies = []
 
@@ -1239,13 +1236,6 @@ class XtreamSourceTests(WebCase):
         status, out = self.call("PUT", f"/api/sources/{sid}", fields)
         self.assertEqual(status, 200, out)
         return self.env.engine.pending()["refresh"]
-
-    def test_refused_while_switched_off(self):
-        with mock.patch.object(rules, "XTREAM_ENABLED", False):
-            body = {"kind": "xtream", "name": "Provider", **self.LOGIN}
-            status, out = self.call("POST", "/api/sources", body)
-        self.assertEqual((status, out["error"]), (400, "Kind must be m3u or xmltv."))
-        self.assertEqual(self.env.db.one("SELECT count(*) FROM sources")[0], 0)
 
     def test_login_is_stored_but_never_returned_or_logged(self):
         sid = self.add()

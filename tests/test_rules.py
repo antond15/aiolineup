@@ -1,16 +1,8 @@
 import unittest
-from unittest import mock
 
 from aiolineup import rules
 
 BASE = {"kind": "xtream", "name": "P", "url": "http://h:8080", "username": "u", "password": "p"}
-
-
-class SwitchTests(unittest.TestCase):
-    def test_the_app_as_shipped_refuses_an_xtream_source(self):
-        self.assertFalse(rules.XTREAM_ENABLED)
-        with self.assertRaisesRegex(ValueError, "Kind must be m3u or xmltv."):
-            rules.source_fields(BASE, False)
 
 
 class XtreamAddressTests(unittest.TestCase):
@@ -93,11 +85,6 @@ class XtreamAddressTests(unittest.TestCase):
 
 
 class XtreamFieldsTests(unittest.TestCase):
-    def setUp(self):
-        patch = mock.patch.object(rules, "XTREAM_ENABLED", True)
-        patch.start()
-        self.addCleanup(patch.stop)
-
     def edit(self, **data) -> dict:
         return rules.source_fields(data, True, "xtream")
 
