@@ -11,6 +11,20 @@ The README gives the overview. This page lists the exact rules the service follo
 * A failed refresh never replaces the last good data.
 * A new install starts with no sources.
 
+## Xtream providers
+
+* A provider is added with its server address, username and password. A pasted `player_api.php`,
+  `get.php` or `xmltv.php` address fills the login by itself. The password is never shown again.
+* Live TV only. Each channel of a provider is its own channel, named as the provider names it,
+  tags included; nothing is merged by name or guide id. Two logins to one provider share its
+  channels, so the second is a fallback stream.
+* Feed addresses have the form `server/live/username/password/id.m3u8` (`.ts` when the account
+  has no HLS). Your player connects to the provider directly, so the playlist holds your login.
+* The provider's guide can be switched off per source. Its own channels try it first, then the
+  other guides by priority; other channels may use it too. A guide picked by hand wins.
+* The expiry date is on the source's row, and Overview warns in the last 7 days and afterwards.
+* A refused login or an empty channel list keeps the channels from the last good refresh.
+
 ## Channel identity
 
 * With a `tvg-id`, the id is the identity, compared ignoring case and accents. Feeds of one channel
@@ -89,7 +103,7 @@ The README gives the overview. This page lists the exact rules the service follo
 * **Manual mappings** cover everything else. A channel's panel on My channels searches the
   guides' channel lists by id or display name, ignoring accents. A mapped id is the only id tried.
 * **One guide per channel.** Guides are tried in this order: the one a manual mapping was picked
-  from, then the enabled guides by priority; within a guide, the full id comes first. The channel
+  from, the guide of the channel's own Xtream provider, then the enabled guides by priority; within a guide, the full id comes first. The channel
   takes its programmes from the first guide with at least one programme for it inside the output
   window. Guides are never merged into overlapping schedules.
 * **Coverage report.** My channels (filter "Needs guide") marks a channel that still needs a guide as

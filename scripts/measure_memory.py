@@ -4,10 +4,13 @@
     python scripts/measure_memory.py path/to/guide.xml.gz [comma,separated,ids]
     python scripts/measure_memory.py path/to/playlist.m3u[8][.gz]
     python scripts/measure_memory.py path/to/aiolineup-backup.json
+    python scripts/measure_memory.py path/to/live-streams.json
 
-A backup (.json) runs the import the server runs (parse, check, apply) into a throwaway
-database, then an export. An XMLTV guide runs the scan the server runs; a playlist (.m3u, .m3u8, optionally .gz) runs
-the whole M3U refresh (download from a local copy, parse, insert) into a throwaway database.
+A .json file holding an array is an Xtream `get_live_streams` answer: it runs the channel refresh
+of an xtream source on a local copy. A backup (.json) runs the import the server runs (parse,
+check, apply) into a throwaway database, then an export. An XMLTV guide runs the scan the server
+runs; a playlist (.m3u, .m3u8, optionally .gz) runs the whole M3U refresh (download from a local
+copy, parse, insert) into a throwaway database.
 """
 
 import gzip
@@ -71,6 +74,48 @@ def measure_playlist(playlist: Path) -> None:
             raise SystemExit(f"Refresh failed: {src['last_error']}")
 
 
+def measure_channel_list(path: Path) -> None:
+    from aiolineup import config, fetch
+    from aiolineup.db import Database
+    from aiolineup.engine import Engine
+
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ.update(DATA_DIR=tmp, ADMIN_PASSWORD="measure-only", FEED_TOKEN="m" * 20)
+        cfg = config.load()
+        db = Database(cfg.db_path)
+        engine = Engine(cfg, db)
+        with db.conn() as c:
+            c.execute(
+                "INSERT INTO sources (id, kind, name, url, created_at, username, password,"
+                " provider_key) VALUES (1, 'xtream', 'measure', 'https://example.invalid', 0,"
+                " 'u', 'p', 'example.invalid')"
+            )
+
+        def local_copy(url, dest, **kwargs):
+            if url.endswith("get_live_streams"):
+                shutil.copyfile(path, dest)
+            elif url.endswith("get_live_categories"):
+                Path(dest).write_text("[]")
+            else:
+                Path(dest).write_text('{"user_info": {"auth": 1, "status": "Active"}}')
+            return fetch.FetchResult(None, None, Path(dest).stat().st_size)
+
+        fetch.download_to_file = local_copy
+        object.__setattr__(cfg, "m3u_max_bytes", max(cfg.m3u_max_bytes, path.stat().st_size))
+        before = rss_mib()
+        started = time.monotonic()
+        changed = engine.refresh_xtream(db.one("SELECT * FROM sources WHERE id = 1"))
+        elapsed = time.monotonic() - started
+        src = db.one("SELECT * FROM sources WHERE id = 1")
+        print(f"channel list:     {path} ({path.stat().st_size / 2**20:.1f} MiB on disk)")
+        print(f"stored:           {src['item_count']} channels (error: {src['last_error']})")
+        print(f"time:             {elapsed:.1f} s")
+        print(f"peak RSS:         {rss_mib():.1f} MiB (interpreter baseline {before:.1f} MiB)")
+        db.close()
+        if not changed:
+            raise SystemExit(f"Refresh failed: {src['last_error']}")
+
+
 def measure_backup(path: Path) -> None:
     import json
 
@@ -108,7 +153,9 @@ def main() -> None:
         raise SystemExit(__doc__)
     guide = Path(sys.argv[1])
     if guide.suffix.lower() == ".json":
-        return measure_backup(guide)
+        with open(guide, "rb") as fh:  # a backup is an object, a channel list an array
+            is_list = fh.read(64).lstrip().startswith(b"[")
+        return (measure_channel_list if is_list else measure_backup)(guide)
     if guide.name.lower().removesuffix(".gz").endswith((".m3u", ".m3u8")):
         return measure_playlist(guide)
     wanted = {

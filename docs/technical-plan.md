@@ -64,6 +64,19 @@ address, login or guide switch makes a refresh that is already running store not
 (`Engine._origin`) and queues a new one. The provider's guide has status columns of its own
 (`guide_*`), and switching it off deletes its cached files and rows.
 
+Xtream refresh (`xtream.py` parses, `Engine.refresh_xtream` stores; live TV only): the account
+answer, `get_live_categories` and `get_live_streams`, each downloaded to the playlist's temp file
+within `M3U_MAX_MB` (the account answer 1 MiB) and the lists decoded one entry at a time.
+`sources.account` keeps `status`, `exp_date`, `max_connections`, `allowed_output_formats` and
+`timezone` only, since `user_info` repeats the login. A refused login (`auth` not 1, or a status
+other than Active), an empty list or a failure keeps the stored channels and skips the guide. A
+channel's key is `xc:<provider_key>:<stream_id>`: guide ids are shared by unrelated channels, so
+they never identify one. `streams.url` holds `xtream://<source>/<stream>`; only `build_playlist`
+turns it into `BASE/live/U/P/ID.m3u8` (`.ts` without HLS). Channel lists are refreshed before
+guides. Each channel's guide order is the picked one, its own provider's, then priority. Status
+columns and logs have the password replaced by `***`. 50 000 channels (17 MiB of JSON) peaked at
+29 MiB, against 26 MiB for the interpreter alone (2026-12-27, `measure_memory.py`).
+
 Output `group-title`: the playlist feed carries up to 8 categories per channel as
 `group-title="A;B;C"`, the same on every stream of it; AIOStreams turns each `;`-separated part
 into a group row and keeps the first 8. The shown list is the admin's own list (schema 7:
@@ -111,6 +124,8 @@ selected channel also queues the guide (15 s debounce).
 - M3U playlists added by the user (a new install starts with no sources)
   and iptv-org `feeds.json` for language metadata (can be turned off).
 - XMLTV guides added by the user, plain or gzip.
+- Xtream providers added by the user: `player_api.php` for the account and live channels,
+  `xmltv.php` for the guide.
 - AIOStreams' M3U addon consumes the feeds (playlist cached `BUILTIN_M3U_LINEUP_TTL`, guide
   `BUILTIN_M3U_GUIDE_TTL`). Its behaviour is checked against its source (commit `89f03f6`).
   Playlist: every stream of a channel gets the channel's name (the own name if set) as title and

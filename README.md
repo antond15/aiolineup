@@ -6,7 +6,7 @@ playlists (M3U) and programme guides (XMLTV) into one short playlist and one mat
 
 ```text
 M3U playlists ──┐                      ┌── playlist.m3u ──┐
-                ├─── AIOLineup (UI) ───┤                  ├── your player / addon
+Xtream logins ──┼─── AIOLineup (UI) ───┤                  ├── your player / addon
 XMLTV guides ───┘                      └── epg.xml ───────┘
 ```
 
@@ -22,6 +22,9 @@ downloaded or transcoded, and nothing tries to get around DRM, subscriptions or 
 * **Any standard source.** M3U playlists and XMLTV guides (plain or `.gz`) over http/https,
   refreshed on a schedule. Unchanged sources cost a single request, and a failed refresh
   keeps the last good data.
+* **Xtream providers.** Add a server address and login to pick from the provider's live
+  channels, with its guide. The playlist then holds your login in its stream addresses, because
+  your player connects to the provider itself.
 * **Whitelist, not blacklist.** Nothing is selected until you select it. Search and filter by
   name, id, source, category, country, language, selection and guide coverage, and select or
   deselect everything a filter matches. Selections survive restarts and upstream changes.
@@ -62,7 +65,7 @@ publishing the port to the network.
 
 Open http://localhost:8080 and sign in as `admin`. Then:
 
-1. **Sources:** add one or more M3U playlists, and optionally XMLTV guides. A new install
+1. **Sources:** add one or more M3U playlists or Xtream providers, and optionally XMLTV guides. A new install
    starts with no sources (see [Finding sources](#finding-sources)).
 2. **Add channels:** search the playlists and select the channels you want.
 3. **My channels:** put them in order, check guide coverage (filter "Needs guide") and map any
@@ -205,6 +208,7 @@ around 40 MiB, and its background worker sleeps between jobs. Small servers hand
 ## Limitations
 
 * One admin user, no user management.
+* Xtream providers bring live TV only: no films, series or catch-up.
 * The login rate limit is shared by all clients: after repeated failed logins, even the correct
   password is refused until the window passes.
 * Guide matching is by id, plus manual mappings. Name similarity is only ever a suggestion.
@@ -223,7 +227,7 @@ uvx ruff@0.17.6 format . && uvx ruff@0.17.6 check .                         # fo
 ```
 
 ```text
-aiolineup/   config, db (SQLite), fetch (hardened HTTP), m3u, xmltv (streaming),
+aiolineup/   config, db (SQLite), fetch (hardened HTTP), m3u, xtream, xmltv (streaming),
               engine (background worker), backup (export/import), rules (input checks
               shared by the API and the backup import), web (server, auth, API, feeds),
               static/ (UI)
