@@ -85,6 +85,15 @@ const fmtAgo = (ts) => {
 const fmtDur = (s) => s < 90 ? `${s}s` : s < 5400 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`;
 const fmtDate = (ts) => ts ? new Date(ts * 1000).toLocaleString() : "never";
 const fmtNum = (n) => (n === undefined || n === null ? "–" : Number(n).toLocaleString());
+const fmtDay = (ts) => new Date(ts * 1000).toLocaleDateString();
+const KINDS = { m3u: "M3U", xmltv: "XMLTV", xtream: "Xtream" };
+// A provider account that has run out, or does within a week: [expired, words] or null.
+const expiry = (s) => {
+  if (!s.expires) return null;
+  const left = s.expires - Date.now() / 1000;
+  if (left <= 0) return [true, `Expired ${fmtDay(s.expires)}`];
+  return left <= 7 * 86400 ? [false, `Expires ${fmtDay(s.expires)}`] : null;
+};
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 async function copy(text) {
@@ -273,7 +282,15 @@ views.overview = async (main) => {
     const enabled = d.sources.filter((s) => s.enabled);
     const lastOk = Math.max(0, ...enabled.map((s) => s.last_success || 0));
     const waiting = enabled.filter((s) => !s.last_success).length;
-    const errors = d.sources.filter((s) => s.enabled && s.last_error && !(s.last_success > s.last_attempt - 1 && s.last_error.startsWith("Skipped")));
+    // A provider's guide fails on its own, so it gets its own row.
+    const errors = enabled.flatMap((s) => [
+      s.last_error && !(s.last_success > s.last_attempt - 1 && s.last_error.startsWith("Skipped"))
+        ? { id: s.id, name: `${s.name} (${KINDS[s.kind]})`, error: s.last_error, since: s.last_success } : null,
+      s.kind === "xtream" && s.use_guide && s.guide_last_error
+        ? { id: s.id, name: `${s.name} (Xtream guide)`, error: s.guide_last_error, since: s.guide_last_success } : null,
+    ].filter(Boolean));
+    const accounts = enabled.map((s) => [s, expiry(s)]).filter(([, e]) => e)
+      .map(([s, [gone]]) => `${s.name}: the provider account ${gone ? "expired" : "expires"} on ${fmtDay(s.expires)}.`);
     const epg = d.epg || {};
     const refreshBtn = btn("refresh", "Refresh all", { onclick: refreshAll });
     const next = d.next_refresh ? `Next automatic refresh ${fmtAgo(d.next_refresh)}` : "Automatic refresh is off";
@@ -282,13 +299,13 @@ views.overview = async (main) => {
       health = h("section", { class: "health bad", "aria-label": "Health" },
         h("div", { class: "head" }, icon("alert"), h("span", { text: `${errors.length} source${errors.length === 1 ? "" : "s"} failing` })),
         ...errors.map((s) => h("div", { class: "fail" },
-          h("div", { class: "what" }, h("b", { text: `${s.name} (${s.kind.toUpperCase()})` }), h("span", { text: s.last_error }),
-            h("div", { class: "muted small", text: s.last_success ? `Serving data from ${fmtAgo(s.last_success)}` : "Never fetched successfully" })),
+          h("div", { class: "what" }, h("b", { text: s.name }), h("span", { text: s.error }),
+            h("div", { class: "muted small", text: s.since ? `Serving data from ${fmtAgo(s.since)}` : "Never fetched successfully" })),
           h("a", { class: "btn", href: `#/sources/${s.id}`, text: "Fix in Sources" }))),
         h("div", { class: "fail" }, h("span", { class: "muted small", text: next }), refreshBtn));
     } else if (!d.sources.length) {
       health = h("section", { class: "health", "aria-label": "Health" },
-        h("div", { class: "msg" }, icon("minus"), h("span", { text: "No sources yet. Add an M3U playlist to get started." })),
+        h("div", { class: "msg" }, icon("minus"), h("span", { text: "No sources yet. Add an M3U playlist or an Xtream provider to get started." })),
         h("a", { class: "btn primary", href: "#/sources", text: "Add a source" }));
     } else if (!enabled.length || waiting) {
       health = h("section", { class: "health", "aria-label": "Health" },
@@ -302,6 +319,7 @@ views.overview = async (main) => {
     fill(main,
       pageHead("Overview"),
       health,
+      ...accounts.map((w) => banner("warn", w)),
       ...(d.feed_warnings || []).map((w) => banner("warn", w)),
       d.metadata && d.metadata.error ? banner("warn", `Language metadata: ${d.metadata.error}`) : null,
       h("div", { class: "stats" },
@@ -355,7 +373,7 @@ views.add = async (main) => {
   const selects = {};
   const segs = [];
 
-  try { sources = (await api("GET", "/sources")).sources.filter((s) => s.kind === "m3u"); } catch (e) { fail(e); }
+  try { sources = (await api("GET", "/sources")).sources.filter((s) => s.kind !== "xmltv"); } catch (e) { fail(e); }
   if (!main.isConnected) return; // left, or signed out, while the sources loaded
 
   const search = h("input", { type: "search", placeholder: "Search name or tvg-id", "aria-label": "Search channels by name or tvg-id", value: chState.q,
@@ -465,7 +483,7 @@ views.add = async (main) => {
       tbody.replaceChildren();
       fillFacets(d.facets);
       for (const m of d.missing) tbody.append(missingRow(m));
-      if (!d.items.length && !d.missing.length) tbody.append(h("tr", {}, h("td", { colspan: 7, class: "empty", text: d.available ? "No channels match these filters." : "No channels yet. Add or refresh an M3U source." })));
+      if (!d.items.length && !d.missing.length) tbody.append(h("tr", {}, h("td", { colspan: 7, class: "empty", text: d.available ? "No channels match these filters." : "No channels yet. Add or refresh an M3U or Xtream source." })));
     }
     for (const it of d.items) tbody.append(row(it));
     offset += d.items.length;
@@ -618,6 +636,7 @@ views.sources = async (main, targetId) => {
       formOpen ? form : null,
       ...section("m3u", "M3U playlists", "Channels from all enabled playlists are merged. Lower priority numbers come first when ordering stream alternatives."),
       ...section("xmltv", "XMLTV guides", "Guides may be plain or .gz. Each selected channel takes its programmes from the first guide (lowest priority number) that has data for it; a guide you picked by hand goes first."),
+      ...section("xtream", "Xtream providers", "Every channel of a provider is listed on its own; two logins to one provider share them, the second as a fallback. A provider's channels try its guide first, other channels by priority."),
     );
     if (targetId && !scrolled) {
       const t = main.querySelector(`[data-source-id="${targetId}"]`);
@@ -635,15 +654,28 @@ views.sources = async (main, targetId) => {
     if (!keep) draw();
   };
 
+  // `what` names a second status on the row (a provider's guide) in its words.
+  const fetchStatus = (pending, error, attempt, success, what = "") => {
+    const say = (text) => (what ? `${what}: ${text}` : text);
+    return pending ? statusTip("none", [say("Queued…")])
+      : error ? statusTip(error.startsWith("Skipped") ? "warn" : "err",
+        [say(error), fmtDate(attempt), success ? `Using data from ${fmtAgo(success)}` : null])
+      : success ? statusTip("ok", [say(`OK · ${fmtAgo(success)}`), fmtDate(success)])
+      : statusTip("none", [say("Never fetched")]);
+  };
+
   const sourceRow = (s) => {
     if (editing.has(s.id)) return editing.get(s.id);
-    const tr = h("tr", { "data-source-id": s.id, class: [String(s.id) === targetId ? "target" : "", s.channels_used === 0 ? "unused" : ""].join(" ").trim() || null });
-    const status = s.pending ? statusTip("none", ["Queued…"])
-      : s.last_error ? statusTip(s.last_error.startsWith("Skipped") ? "warn" : "err",
-        [s.last_error, fmtDate(s.last_attempt), s.last_success ? `Using data from ${fmtAgo(s.last_success)}` : null])
-      : s.last_success ? statusTip("ok", [`OK · ${fmtAgo(s.last_success)}`, fmtDate(s.last_success)])
-      : statusTip("none", ["Never fetched"]);
-    const unit = s.kind === "m3u" ? "playlist" : "guide";
+    const provider = s.kind === "xtream";
+    const tr = h("tr", { "data-source-id": s.id, class: [String(s.id) === targetId ? "target" : "", s.channels_used === 0 && !s.guide_used ? "unused" : ""].join(" ").trim() || null });
+    const status = fetchStatus(s.pending, s.last_error, s.last_attempt, s.last_success);
+    const guideStatus = !provider ? null : h("div", { class: "src-guide" }, h("span", { text: s.use_guide ? "Guide" : "Guide off" }),
+      s.use_guide ? fetchStatus(s.pending, s.guide_last_error, s.guide_last_attempt, s.guide_last_success, "Guide") : null);
+    const account = provider && s.expires ? expiry(s) : null;
+    const until = !provider || !s.expires ? null
+      : account ? h("div", {}, state(account[0] ? "err" : "warn", account[1]))
+      : h("div", { class: "muted small", text: `Expires ${fmtDay(s.expires)}` });
+    const unit = s.kind === "xmltv" ? "guide" : provider ? "provider" : "playlist";
     const inUse = s.channels_used === null
       ? h("span", { class: "muted", title: `Disabled ${unit}`, text: "—" })
       : s.channels_used === 0 ? state("warn", "0", `No selected channel uses this ${unit}`)
@@ -651,10 +683,11 @@ views.sources = async (main, targetId) => {
     const en = h("input", { type: "checkbox", checked: !!s.enabled, "aria-label": `Enabled: ${s.name}`, onchange: (e) => api("PUT", `/sources/${s.id}`, { enabled: e.target.checked }).then(render).catch(fail) });
     tr.append(
       h("td", { class: "c-on" }, h("label", { class: "chk" }, en, h("span", { class: "enabled-text", "aria-hidden": "true", text: "Enabled" }))),
-      h("td", { class: "c-name" }, h("div", { class: "chname", text: s.name }), h("div", { class: "chid url-cell", title: s.url, text: s.url })),
+      h("td", { class: "c-name" }, h("div", { class: "chname", text: s.name }), h("div", { class: "chid url-cell", title: s.url, text: s.url }), until),
       h("td", { class: "c-prio", "data-label": "Priority", text: s.priority }),
-      h("td", { class: "c-status", "data-label": "Status" }, status),
-      h("td", { class: "c-items", "data-label": "Items", text: fmtNum(s.item_count) }),
+      h("td", { class: "c-status", "data-label": "Status" }, status, guideStatus),
+      h("td", { class: "c-items", "data-label": "Items" }, fmtNum(s.item_count),
+        provider && s.use_guide ? h("div", { class: "src-guide", text: `Guide ${fmtNum(s.guide_item_count)}` }) : null),
       h("td", { class: "c-used", "data-label": "In use" }, inUse),
       h("td", { class: "c-size", "data-label": "Size", text: fmtBytes(s.size_bytes) }),
       h("td", { class: "c-act" }, h("div", { class: "row-actions" },
@@ -667,30 +700,61 @@ views.sources = async (main, targetId) => {
 
   const field = (label, input, hint) => h("label", {}, h("span", { text: label }), input, hint ? h("span", { class: "hint", text: hint }) : null);
 
+  // A provider's login and guide switch. The fields are not `required`: a pasted address can
+  // fill them on the server.
+  const loginFields = (s) => {
+    const username = h("input", { name: "username", value: s?.username || "", maxlength: 255, autocomplete: "off" });
+    const password = h("input", { name: "password", type: "password", maxlength: 255, autocomplete: "new-password" });
+    const guide = h("input", { type: "checkbox", checked: s ? !!s.use_guide : true });
+    return {
+      grid: h("div", { class: "formgrid provider" }, field("Username", username),
+        field("Password", password, s ? "Leave empty to keep it." : null),
+        h("label", { class: "chk" }, guide, h("span", { text: "Use the provider's guide" }))),
+      values: () => ({ username: username.value, password: password.value, use_guide: guide.checked }),
+      reset: () => { username.value = ""; password.value = ""; guide.checked = true; },
+    };
+  };
+
   const editRow = (s) => {
     const name = h("input", { value: s.name, maxlength: 100 });
     const url = h("input", { value: s.url, type: "url" });
     const prio = h("input", { type: "number", value: s.priority });
+    const login = s.kind === "xtream" ? loginFields(s) : null;
+    const save = () => api("PUT", `/sources/${s.id}`, { name: name.value, url: url.value, priority: Number(prio.value), ...login?.values() })
+      .then(() => { editing.delete(s.id); return render(); }).catch(fail);
     return h("tr", { class: "edit", "data-source-id": s.id }, h("td", { colspan: 8 }, h("div", { class: "editform" },
-      h("div", { class: "formgrid" }, field("Name", name), field("URL", url), field("Priority", prio, "Lower is preferred")),
+      h("div", { class: "formgrid" }, field("Name", name), field(login ? "Server address" : "URL", url), field("Priority", prio, "Lower is preferred")),
+      login?.grid,
       h("div", { class: "formactions" },
-        h("button", { class: "primary", onclick: () => api("PUT", `/sources/${s.id}`, { name: name.value, url: url.value, priority: Number(prio.value) }).then(() => { editing.delete(s.id); return render(); }).catch(fail), text: "Save" }),
+        h("button", { class: "primary", onclick: save, text: "Save" }),
         h("button", { onclick: () => { editing.delete(s.id); draw(); }, text: "Cancel" })))));
   };
 
   const addForm = () => {
-    const kind = h("select", { name: "kind" }, h("option", { value: "m3u", text: "M3U playlist" }), h("option", { value: "xmltv", text: "XMLTV guide" }));
-    const name = h("input", { name: "name", placeholder: "e.g. iptv-org US", required: true, maxlength: 100 });
-    const url = h("input", { name: "url", placeholder: "https://…", required: true, type: "url" });
+    const kind = h("select", { name: "kind", onchange: () => sync() }, h("option", { value: "m3u", text: "M3U playlist" }), h("option", { value: "xmltv", text: "XMLTV guide" }), h("option", { value: "xtream", text: "Xtream provider" }));
+    const name = h("input", { name: "name", required: true, maxlength: 100 });
+    const url = h("input", { name: "url", required: true, type: "url" });
     const prio = h("input", { name: "priority", type: "number", value: 100 });
+    const login = loginFields();
+    const address = field("URL", url);
+    const sync = () => {
+      const provider = kind.value === "xtream";
+      login.grid.hidden = !provider;
+      address.firstChild.textContent = provider ? "Server address" : "URL";
+      url.placeholder = provider ? "http://host:port" : "https://…";
+      name.placeholder = provider ? "e.g. My provider" : "e.g. iptv-org US";
+    };
+    sync();
     return h("form", { id: "add-source", class: "panel pad formpanel", onsubmit: async (e) => {
       e.preventDefault();
+      const extra = kind.value === "xtream" ? login.values() : {};
       try {
-        await api("POST", "/sources", { kind: kind.value, name: name.value, url: url.value, priority: Number(prio.value) });
-        e.target.reset(); formOpen = false; toast("Source added, fetching…"); render();
+        await api("POST", "/sources", { kind: kind.value, name: name.value, url: url.value, priority: Number(prio.value), ...extra });
+        e.target.reset(); login.reset(); sync(); formOpen = false; toast("Source added, fetching…"); render();
       } catch (err) { fail(err); }
     } },
-      h("div", { class: "formgrid" }, field("Type", kind), field("Name", name), field("URL", url), field("Priority", prio, "Lower is preferred. Default 100.")),
+      h("div", { class: "formgrid" }, field("Type", kind), field("Name", name), address, field("Priority", prio, "Lower is preferred. Default 100.")),
+      login.grid,
       h("div", { class: "formactions" },
         h("button", { class: "primary", type: "submit", text: "Add source" }),
         h("button", { type: "button", onclick: () => { formOpen = false; draw(); }, text: "Cancel" })));
@@ -800,7 +864,7 @@ views.channels = async (main) => {
       parts.push(`${fmtNum(st.programmes)} programmes`, `${fmtBytes(st.size_bytes)} (${fmtBytes(st.gz_size_bytes)} gz)`, `built ${fmtAgo(st.built_at)}`);
     }
     fill(top,
-      !d.has_sources ? banner("warn", "No XMLTV sources configured. Add one on the Sources page.") : null,
+      !d.has_sources ? banner("warn", "No guide sources configured. Add an XMLTV guide on the Sources page.") : null,
       ...(d.feed_warnings || []).map((w) => banner("warn", w)),
       st.errors && Object.keys(st.errors).length ? banner("err", "Guide filtering errors: " + Object.values(st.errors).join("; ")) : null,
       ...(d.guide_sources || []).filter((s) => s.enabled && (!s.cached || s.error)).map((s) => banner(s.cached ? "warn" : "err",
@@ -1146,10 +1210,12 @@ views.channels = async (main) => {
       const flip = (i, on) => send(choices(list.map((s, j) => (j === i ? { ...s, on } : s))), on ? "Stream switched on" : "Stream switched off", list[i].sig, "on");
       const items = [];
       list.forEach((s, i) => {
-        const label = `${s.source}, stream ${i + 1}`;
+        // A provider's stream has no address to show, only its id there.
+        const label = `${s.source}, stream ${s.stream_id || i + 1}`;
         items.push(h("div", { class: `stream-row${s.on ? "" : " off"}` },
           h("label", { class: "chk onoff" }, h("input", { type: "checkbox", checked: s.on, "data-sig": s.sig, "data-dir": "on", "aria-label": `${s.on ? "On" : "Off"}: ${label}`, onchange: (e) => flip(i, e.target.checked) })),
-          h("div", { class: "info" }, h("div", { class: "src", text: s.source }), h("div", { class: "chid one", title: s.url, text: s.url }),
+          h("div", { class: "info" }, h("div", { class: "src", text: s.stream_id ? label : s.source }),
+            s.url ? h("div", { class: "chid one", title: s.url, text: s.url }) : null,
             s.directives.length ? h("div", { class: "chid one", title: s.directives.join("  "), text: s.directives.join("  ") }) : null,
             s.url_repeat ? h("div", {}, state("none", "Same URL as an earlier stream, ignored by AIOStreams")) : null),
           h("div", { class: "moves", role: "group", "aria-label": `Order of ${label}` },
@@ -1383,7 +1449,7 @@ function backupPanel(main) {
   return h("div", {}, h("h2", { text: "Backup" }),
     h("div", { class: "panel pad backup" },
       h("p", { text: "Save your sources, channels, guide mappings and settings as one file, or restore them from one." }),
-      noteLine("The file contains your source URLs, including any logins in them. Keep it private."),
+      noteLine("The file contains your source URLs and provider logins. Keep it private."),
       h("div", { class: "actions" },
         h("a", { class: "btn", href: "/api/backup", download: "" }, icon("download"), h("span", { text: "Export backup" })),
         btn("upload", "Import backup…", { type: "button", onclick: () => picker.click() }),

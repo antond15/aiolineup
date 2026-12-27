@@ -198,6 +198,15 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
 .formactions { display: flex; gap: 8px; margin-top: 16px; }
 .editform { padding: 6px 0; }
 .editform .formgrid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) 120px; }
+/* An Xtream provider's login, under the fields every source has. */
+.formgrid.provider { margin-top: 14px; }
+.formgrid.provider > .chk { grid-column: 1 / -1; justify-self: start; }
+@media (min-width: 1100.02px) { /* lined up under Name and Server address */
+  .formpanel .formgrid.provider > :first-child { grid-column-start: 2; }
+  .formpanel .formgrid.provider > .chk { grid-column: 2 / -1; }
+}
+/* A provider row's second line: its guide, under the channel list's status and items. */
+.src-guide { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 12px; }
 
 /* ---------------------------------------------------------------- my channels: list and panel */
 .lineup-health { padding: 14px 16px; margin-bottom: 14px; }
