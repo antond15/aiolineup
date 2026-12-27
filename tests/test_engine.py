@@ -2097,6 +2097,19 @@ class XtreamTests(unittest.TestCase):
                 self.assertEqual(len(self.engine.catalog()), 2)
                 self.assertFalse([u for u in self.up.calls if "xmltv.php" in u])
 
+    def test_a_failed_list_download_keeps_the_live_addresses(self):
+        self.serve(formats=["ts"])
+        self.refresh()
+        self.engine.set_selection(["xc:tv.example:8080:7"], [])
+        self.serve(formats=["m3u8", "ts"])
+        self.up.content[f"{PROVIDER}/player_api.php?{LOGIN_QUERY}&action=get_live_streams"] = (
+            fetch.FetchError("connection reset")
+        )
+        with self.assertLogs("aiolineup", "WARNING"):
+            self.refresh()
+        self.assertEqual(json.loads(self.source()["account"])["allowed_output_formats"], ["ts"])
+        self.assertTrue(self.playlist()[0].url.endswith("/7.ts"))
+
     def test_malformed_entries_are_counted(self):
         self.serve(streams={"a": {"stream_id": 7, "name": "One"}, "b": {"name": "no id"}})
         self.refresh()
@@ -2178,6 +2191,19 @@ class XtreamTests(unittest.TestCase):
         self.assertLess(
             self.up.calls.index(f"{PROVIDER}/player_api.php?{LOGIN_QUERY}"),
             self.up.calls.index("https://g/g.xml"),
+        )
+        # A provider's guide also waits for the channel lists of the sources after it.
+        with self.db.conn() as c:
+            c.execute(
+                "INSERT INTO sources (id, kind, name, url, priority, created_at)"
+                " VALUES (3, 'm3u', 'B', 'https://b/b.m3u', 200, 0)"
+            )
+        self.up.content["https://b/b.m3u"] = b"#EXTM3U\n#EXTINF:-1,B\nhttp://b/1\n"
+        self.up.calls.clear()
+        self.refresh(1, 3)
+        self.assertLess(
+            self.up.calls.index("https://b/b.m3u"),
+            self.up.calls.index(f"{PROVIDER}/xmltv.php?{LOGIN_QUERY}"),
         )
 
     def test_languages_look_up_the_guide_id(self):

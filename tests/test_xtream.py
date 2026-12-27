@@ -41,6 +41,9 @@ class AddressTests(unittest.TestCase):
         out = xtream.redact(text, SRC)
         self.assertNotIn("S3cret", out)
         self.assertEqual(out.count("***"), 2)
+        for echoed in ("S3cret%2fp%20w%3f%26", "S3cret/p%20w%3F%26", "S3cret%2Fp+w%3F%26"):
+            with self.subTest(echoed):
+                self.assertEqual(xtream.redact(f"at /{echoed}/7", SRC), "at /***/7")
 
 
 class AccountTests(unittest.TestCase):
@@ -73,10 +76,11 @@ class AccountTests(unittest.TestCase):
             self.assertIsNone(xtream.account(self.answer(exp_date=value))[0]["exp_date"])
 
     def test_refusals(self):
-        for changes in ({"auth": 0}, {"auth": None}, {"status": "Expired"}, {"status": "Banned"}):
+        refused = ({"auth": 0}, {"auth": None}, {"status": "Expired"}, {"status": "Banned"})
+        for changes in (*refused, {"status": None}, {"status": ""}):
             with self.subTest(changes):
                 self.assertIn("refused", xtream.account(self.answer(**changes))[1])
-        for changes in ({"auth": "1"}, {"status": "active"}, {"status": None}):
+        for changes in ({"auth": "1"}, {"status": "active"}):
             with self.subTest(changes):
                 self.assertIsNone(xtream.account(self.answer(**changes))[1])
 
@@ -163,6 +167,31 @@ class ListTests(unittest.TestCase):
             ],
         )
         self.assertEqual(stats.skipped, 5)
+
+    def test_nothing_may_follow_the_list(self):
+        for text in ("[] x", "[1][2]", '{"a": 1}}', "null null", "[1] <html>"):
+            with self.subTest(text), self.assertRaisesRegex(ValueError, "did not answer"):
+                list(xtream.iter_values(reader(text)))
+        self.assertEqual(list(xtream.iter_values(reader("[1]  \n"))), [1])
+
+    def test_long_fields_are_bounded_and_logos_are_web_addresses(self):
+        stats = m3u.ParseStats()
+        cats = [{"category_id": n, "category_name": f"{n}" + "c" * 500} for n in range(20)]
+        names = xtream.category_names(reader(json.dumps(cats), 1 << 16), stats)
+        item = {
+            "stream_id": 1,
+            "name": "n" * 5000,
+            "epg_channel_id": "e" * 5000,
+            "category_ids": list(range(20)),
+        }
+        logos = ["/api/x", "javascript:alert(1)", "http://i/" + "x" * 3000, "HTTPS://i/x.png"]
+        items = [{**item, "stream_icon": logo} for logo in logos]
+        out = list(xtream.live_streams(reader(json.dumps(items), 1 << 16), names, stats))
+        self.assertEqual([a.get("tvg-logo") for _, _, a in out], [None] * 3 + [logos[-1]])
+        _, name, attrs = out[0]
+        self.assertEqual((len(name), len(attrs["tvg-id"])), (200, 300))
+        groups = attrs["group-title"].split(";")
+        self.assertEqual((len(groups), {len(g) for g in groups}), (8, {100}))
 
 
 if __name__ == "__main__":

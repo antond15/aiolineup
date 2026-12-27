@@ -6,12 +6,20 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterator
-from urllib.parse import quote
+from urllib.parse import quote, quote_plus
 
 from . import m3u
 
 MAX_ACCOUNT_BYTES = 1024 * 1024  # the account answer is under 1 KiB
 MAX_JSON_VALUE = 4 * 1024 * 1024  # one list entry is a few hundred bytes
+# A channel's categories are repeated on each of its streams, so they are bounded: a short
+# answer must not grow into gigabytes.
+MAX_CATEGORY_LIST = 10_000
+MAX_CATEGORY_NAME = 100
+MAX_CHANNEL_CATEGORIES = 8  # what the feed sends (engine.MAX_CATEGORIES)
+MAX_NAME = 200
+MAX_EPG_ID = 300
+MAX_LOGO = 2048
 NOT_AN_ANSWER = "The server did not answer like an Xtream provider."
 # What may not reach the feeds: controls, lone surrogates and what XML forbids.
 _UNUSABLE_RE = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff\U0000fffe\U0000ffff]")
@@ -48,10 +56,12 @@ def live_url(src, stream_id: str) -> str:
 def redact(text: str, src) -> str:
     """`text` without the source's password, for status columns and the log."""
     password = src["password"]
-    if password:
-        for form in (_quoted(password), password):
-            text = text.replace(form, "***")
-    return text
+    if not password:
+        return text
+    forms = {password, _quoted(password), quote(password), quote_plus(password)}
+    # Longest first, and in any case: a server may echo %2F as %2f.
+    pattern = "|".join(map(re.escape, sorted(forms, key=len, reverse=True)))
+    return re.sub(pattern, "***", text, flags=re.IGNORECASE)
 
 
 def _text(value) -> str:
@@ -100,8 +110,9 @@ def account(answer: str) -> tuple[dict, str | None]:
     }
     if auth not in (1, "1"):
         return kept, "The provider refused the login."
-    if status and status.lower() != "active":
-        return kept, f"The provider refused the login: the account is {status}."
+    if status.lower() != "active":
+        what = f"is {status}" if status else "has no status"
+        return kept, f"The provider refused the login: the account {what}."
     return kept, None
 
 
@@ -146,9 +157,14 @@ def iter_values(read: Callable[[int], str]) -> Iterator:
                     return obj
             more()
 
+    def finish() -> None:
+        # Anything after the list means this is not the whole answer the provider meant.
+        if peek():
+            raise ValueError(NOT_AN_ANSWER)
+
     first = peek()
     if first == "n" and value() is None:
-        return
+        return finish()
     if first not in ("[", "{"):
         raise ValueError(NOT_AN_ANSWER)
     close = "]" if first == "[" else "}"
@@ -158,7 +174,8 @@ def iter_values(read: Callable[[int], str]) -> Iterator:
         if ch == ",":
             pos += 1
         elif ch == close:
-            return
+            pos += 1
+            return finish()
         elif not ch:
             raise ValueError("The list from the provider ends early.")
         else:
@@ -175,9 +192,10 @@ def category_names(read: Callable[[int], str], stats: m3u.ParseStats) -> dict[st
     out: dict[str, str] = {}
     for item in iter_values(read):
         if isinstance(item, dict):
-            cid = _text(item.get("category_id"))
+            cid = _text(item.get("category_id"))[:64]
             name = _text(item.get("category_name")).replace(";", ",").replace("|", " - ")
-            if cid and name:
+            name = name[:MAX_CATEGORY_NAME].strip()
+            if cid and name and len(out) < MAX_CATEGORY_LIST:
                 out[cid] = name
                 continue
         stats.skipped += 1
@@ -193,20 +211,22 @@ def live_streams(
             stats.skipped += 1
             continue
         stream_id = _number(item.get("stream_id"))
-        name = _text(item.get("name"))
-        epg_id = _text(item.get("epg_channel_id"))
+        name = _text(item.get("name"))[:MAX_NAME].strip()
+        epg_id = _text(item.get("epg_channel_id"))[:MAX_EPG_ID].strip()
         if not stream_id or not (name or epg_id):
             stats.skipped += 1
             continue
         attrs = {}
         if epg_id:
             attrs["tvg-id"] = epg_id
-        if logo := _text(item.get("stream_icon")):
+        logo = _text(item.get("stream_icon"))
+        # Web addresses only: a relative one would make the admin's browser call this app.
+        if len(logo) <= MAX_LOGO and logo.lower().startswith(("http://", "https://")):
             attrs["tvg-logo"] = logo
         ids = _values(item.get("category_ids")) or [item.get("category_id")]
-        names = [categories[c] for c in map(_text, ids) if c in categories]
+        names = dict.fromkeys(categories[c] for c in map(_text, ids) if c in categories)
         if names:
-            attrs["group-title"] = ";".join(dict.fromkeys(names))
+            attrs["group-title"] = ";".join(list(names)[:MAX_CHANNEL_CATEGORIES])
         days = _number(item.get("tv_archive_duration"))
         if _number(item.get("tv_archive")) and days:
             attrs["_archive_days"] = str(days)

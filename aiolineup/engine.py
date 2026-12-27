@@ -809,10 +809,12 @@ class Engine:
         try:
             with answer("", xtream.MAX_ACCOUNT_BYTES) as (read, _):
                 account, refusal = xtream.account(read(-1))
-            if not self._mark(src, account=json.dumps(account)):
-                raise _SourceReplaced
+            # Stored with the outcome, not before: the account decides the live addresses, so
+            # a failed list download must not change those of the channels kept.
+            account = json.dumps(account)
             if refusal:
-                self._mark(src, last_attempt=now, last_error=xtream.redact(refusal, src))
+                error = xtream.redact(refusal, src)
+                self._mark(src, account=account, last_attempt=now, last_error=error)
                 return False
             with answer("get_live_categories", self.cfg.m3u_max_bytes) as (read, _):
                 categories = xtream.category_names(read, stats)
@@ -829,12 +831,13 @@ class Engine:
                         raise _EmptyPlaylist
                     skipped = f"Skipped {stats.skipped} malformed entries."
                     c.execute(
-                        "UPDATE sources SET last_attempt = ?, last_success = ?, last_error = ?,"
-                        " item_count = ?, size_bytes = ? WHERE id = ?",
-                        (now, now, skipped if stats.skipped else None, count, size, sid),
+                        "UPDATE sources SET account = ?, last_attempt = ?, last_success = ?,"
+                        " last_error = ?, item_count = ?, size_bytes = ? WHERE id = ?",
+                        (account, now, now, skipped if stats.skipped else None, count, size, sid),
                     )
         except _EmptyPlaylist:
-            self._mark(src, last_attempt=now, last_error="The provider listed no channels.")
+            error = "The provider listed no channels."
+            self._mark(src, account=account, last_attempt=now, last_error=error)
             return False
         except _SourceReplaced:
             log.info("source %s changed during its refresh", sid)
@@ -1162,17 +1165,18 @@ class Engine:
         header = "#EXTM3U"
         if settings["playlist_epg_header"] and self.cfg.public_url:
             header += f' x-tvg-url="{self.cfg.public_url}/feed/{self.cfg.feed_token}/epg.xml"'
-        # The provider logins, read here only: nothing else that lists streams needs them.
-        logins = {
-            r["id"]: r
-            for r in self.db.query(
-                "SELECT id, url, username, password, account FROM sources WHERE kind = 'xtream'"
-            )
-        }
         streams = 0
         written: set[str] = set()
         tmp = self.playlist_path.with_name("playlist.m3u.tmp")
         with open(tmp, "w", encoding="utf-8", newline="\n") as out, self.db.snapshot():
+            # The provider logins, read here only (nothing else that lists streams needs them),
+            # in the same snapshot as the streams they fill in.
+            logins = {
+                r["id"]: r
+                for r in self.db.query(
+                    "SELECT id, url, username, password, account FROM sources WHERE kind = 'xtream'"
+                )
+            }
             out.write(header + "\n")
             for ch in selected:
                 for _, row, on in self.channel_streams(ch.key, prefs.get(ch.key, {})):
@@ -1271,7 +1275,8 @@ class Engine:
                 log.info("guide source %s changed during the build", sid)
                 continue
             except (xmltv.GuideError, fetch.FetchError, sqlite3.Error, OSError) as exc:
-                errors[sid] = str(exc)
+                xc = src["kind"] == "xtream"
+                errors[sid] = xtream.redact(str(exc), src) if xc else str(exc)
                 continue
             finally:
                 tmp.unlink(missing_ok=True)
@@ -1651,55 +1656,57 @@ class Engine:
         finally:
             self._sweep_cache()
 
+    def _refresh_one(self, src, refresh, error_column: str) -> bool:
+        """Run one download of a source and record what went wrong."""
+        sid = src["id"]
+        self.current_job = f"Refreshing {src['name']}"
+        try:
+            return refresh(src)
+        except Exception as exc:
+            if src["kind"] == "xtream":  # no traceback: it could quote an address with the login
+                message = xtream.redact(str(exc), src)
+                log.error("source %s refresh failed: %s: %s", sid, type(exc).__name__, message)
+            else:
+                message = str(exc)
+                log.exception("source %s refresh failed", sid)
+            try:
+                attempt = error_column.replace("error", "attempt")
+                self._mark(src, **{attempt: time.time(), error_column: message})
+            except Exception as failed:
+                # Named, not traced: the chained traceback would quote `exc`.
+                log.error(
+                    "could not save refresh error for source %s: %s", sid, type(failed).__name__
+                )
+            return False
+
     def _execute_stages(
         self, refresh_ids: set[int], do_playlist: bool, refresh_metadata: bool
     ) -> None:
         channels_changed = guides_changed = False
         if refresh_ids:
             placeholders = ",".join("?" * len(refresh_ids))
-            sources = self.db.query(  # channel lists before guides
-                f"SELECT * FROM sources WHERE id IN ({placeholders})"
-                " ORDER BY kind = 'xmltv', priority, id",
+            sources = self.db.query(
+                f"SELECT * FROM sources WHERE id IN ({placeholders}) ORDER BY priority, id",
                 list(refresh_ids),
             )
+            # Every channel list before any guide: a guide is filtered for the channels known.
+            guides = []
             for src in sources:
-                sid, kind = src["id"], src["kind"]
-                error_column = "last_error"
-                self.current_job = f"Refreshing {src['name']}"
-                try:
-                    if kind == "m3u":
-                        channels_changed |= self.refresh_m3u(src)
-                        continue
-                    if kind == "xtream":
-                        if not self.refresh_xtream(src):
-                            continue  # no guide from a provider that gave no channels
+                if src["kind"] == "m3u":
+                    channels_changed |= self._refresh_one(src, self.refresh_m3u, "last_error")
+                elif src["kind"] == "xtream":
+                    # No guide from a provider that gave no channels.
+                    if self._refresh_one(src, self.refresh_xtream, "last_error"):
                         channels_changed = True
-                        if not src["use_guide"]:
-                            continue
-                        error_column = "guide_last_error"
-                    try:
-                        guides_changed |= self.refresh_xmltv(src)
-                    finally:
-                        self._cleanup_tmp(sid)
-                except Exception as exc:
-                    if kind == "xtream":  # no traceback: it could quote an address with the login
-                        message = xtream.redact(str(exc), src)
-                        log.error(
-                            "source %s refresh failed: %s: %s", sid, type(exc).__name__, message
-                        )
-                    else:
-                        message = str(exc)
-                        log.exception("source %s refresh failed", sid)
-                    try:
-                        attempt = error_column.replace("error", "attempt")
-                        self._mark(src, **{attempt: time.time(), error_column: message})
-                    except Exception as failed:
-                        # Named, not traced: the chained traceback would quote `exc`.
-                        log.error(
-                            "could not save refresh error for source %s: %s",
-                            sid,
-                            type(failed).__name__,
-                        )
+                        if src["use_guide"]:
+                            guides.append((src, "guide_last_error"))
+                else:
+                    guides.append((src, "last_error"))
+            for src, error_column in guides:
+                try:
+                    guides_changed |= self._refresh_one(src, self.refresh_xmltv, error_column)
+                finally:
+                    self._cleanup_tmp(src["id"])
         if channels_changed or refresh_metadata:
             self.current_job = "Refreshing language metadata"
             try:
