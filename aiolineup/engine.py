@@ -298,9 +298,10 @@ class Engine:
         catalog: dict[str, Channel] = {}
         signatures: dict[str, set] = {}
         for row in rows:
-            attrs = json.loads(row["attrs"])
+            # Cleaned here, not when stored: the channel key, and with it a selection, stays.
+            attrs = {k: m3u.xml_safe(v) for k, v in json.loads(row["attrs"]).items()}
             entry = m3u.Entry(
-                title=row["title"],
+                title=m3u.xml_safe(row["title"]).strip(),
                 url=row["url"],
                 attrs=attrs,
                 directives=json.loads(row["directives"]),
@@ -309,7 +310,7 @@ class Engine:
             ch = catalog.get(key)
             if ch is None:
                 tvg_id = entry.tvg_id
-                name = m3u.channel_name(entry)
+                name = m3u.channel_name(entry) or "Unnamed channel"
                 ch = catalog[key] = Channel(
                     key=key, name=name, tvg_id=tvg_id, out_id=tvg_id or name
                 )

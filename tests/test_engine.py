@@ -713,6 +713,32 @@ class EngineTests(unittest.TestCase):
             [("RedBullTV.at@SD", "RB from 3"), ("TopGear.uk@SD", "Top Gear ep")],
         )
 
+    def test_characters_xml_forbids_never_reach_the_feeds(self):
+        # U+FFFE and U+FFFF are legal in a playlist, but one makes the whole guide unreadable.
+        self.up.content["https://a/a.m3u"] = (
+            "#EXTM3U\n"
+            '#EXTINF:-1 tvg-id="Sky\uffffNews.uk" tvg-logo="https://l/s\ufffeky.png",Sky\ufffe News\n'
+            "https://s/1\n"
+            '#EXTINF:-1 tvg-id="\uffff",Only \uffffName\nhttps://s/2\n'
+            "#EXTINF:-1,\ufffe\nhttps://s/3\n"
+        ).encode()
+        self.refresh(1)
+        # The stored key keeps the character, so an existing selection still matches.
+        keys = ["id:sky\uffffnews.uk", "id:\uffff", "name:\ufffe"]
+        self.engine.set_selection(keys, [])
+        self.add_guide(
+            3, "https://g/3.xml.gz", 10, guide({"SkyNews.uk": [(xt(1), xt(2), "Headlines")]})
+        )
+        self.engine._execute({3}, True, False)
+        ids, progs = self.epg()
+        self.assertEqual(ids, ["SkyNews.uk", "Only Name", "Unnamed channel"])
+        self.assertEqual(progs, [("SkyNews.uk", "Headlines")])
+        entries = self.playlist()
+        self.assertEqual([e.tvg_id for e in entries], ids)
+        self.assertEqual([e.title for e in entries], ["Sky News", "Only Name", "Unnamed channel"])
+        self.assertEqual(entries[0].attr("tvg-logo"), "https://l/sky.png")
+        self.assertIn('src="https://l/sky.png"', self.engine.epg_path.read_text())
+
     def test_feeds_read_correctly_by_aiostreams_m3u_reader(self):
         # Mirrors AIOStreams' M3U reader (builtins/m3u at 89f03f6): a channel is the pair
         # tvg-id + title, a guide channel matches by lowercase id, then id without

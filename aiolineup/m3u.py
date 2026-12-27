@@ -14,6 +14,8 @@ _ATTR_RE = re.compile(r"""([A-Za-z0-9_][\w.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^
 _TAG_RE = re.compile(r"\s*(\(\s*\d{3,4}[pi]\s*\)|\[[^\]]*\])\s*", re.I)
 _WS_RE = re.compile(r"\s+")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# Legal in a playlist but forbidden in XML 1.0: one would make the whole guide unreadable.
+_NOT_XML_RE = re.compile(r"[\ufffe\uffff]")
 # Directive lines that belong to the following stream entry.
 _DIRECTIVE_PREFIXES = ("#EXTVLCOPT", "#KODIPROP", "#EXTHTTP", "#EXTGRP")
 
@@ -196,9 +198,15 @@ def categories(group: str) -> list[str]:
 # ---------------------------------------------------------------- rendering
 
 
+def xml_safe(value: str) -> str:
+    """Playlist text without the characters XML forbids; the parser already drops controls."""
+    return _NOT_XML_RE.sub("", value)
+
+
 def attr_value(value: str) -> str:
-    """An attribute value as render_entry writes it (control characters out, `"` as `'`)."""
-    return _CTRL_RE.sub("", value).replace('"', "'")
+    """An attribute value as render_entry writes it (control characters and what XML forbids
+    out, `"` as `'`)."""
+    return xml_safe(_CTRL_RE.sub("", value)).replace('"', "'")
 
 
 def render_entry(

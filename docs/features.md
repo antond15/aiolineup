@@ -56,7 +56,9 @@ The README gives the overview. This page lists the exact rules the service follo
 
 ## Output playlist
 
-* Original attributes and `#EXTVLCOPT`/`#KODIPROP`/`#EXTHTTP` directives are kept. Upstream URL
+* Original attributes and `#EXTVLCOPT`/`#KODIPROP`/`#EXTHTTP` directives are kept. Two invisible
+  characters that XML forbids (U+FFFE and U+FFFF) are removed from ids, names and other
+  attributes, because one would make the guide unreadable. Upstream URL
   changes appear after the next refresh.
 * Every channel carries a `tvg-id` that matches its entry in the generated guide. A channel
   without an upstream id gets a generated one, so players group its alternatives into one

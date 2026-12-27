@@ -109,6 +109,8 @@ selected channel also queues the guide (15 s debounce).
   stream and is the guide icon. AIOStreams keeps a channel's streams in playlist order, one per
   URL (the first; `lineup.ts` compares the URL alone, so the same URL with other headers is
   dropped), and offers the first 8 distinct URLs.
+  U+FFFE and U+FFFF, legal in a playlist but not in XML, are removed from ids, names and logos
+  when the catalogue is built; the stored rows and channel keys keep them, so selections stay.
   Exported ids: the id is `tvg_id` or the name, and `engine.assign_export_ids` makes it unique the
   way AIOStreams compares ids (cut to 256 UTF-16 units, lowercase; an `@sd|hd|fhd|uhd|4k` tail
   is a fallback to the id without it). Walking selections by `added_at`, the first channel keeps
