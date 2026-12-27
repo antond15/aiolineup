@@ -302,6 +302,7 @@ Softly rounded, never pill-shaped except chips. Panels, health lines, banners an
 
 ### Navigation (sidebar and tab bar)
 - **Sidebar:** 208px, Panel fill, hairline on its right edge. Links are 38px tall, 8px radius, icon at 18px with the label at 10px gap. Rest is Muted Text; hover is Raised fill with Soft Text; **active** is the 12% indigo tint, indigo text and 600 weight, with `aria-current="page"`.
+- **Version tag:** beside the brand, a 24px link with 5px radius, Raised fill and Muted Text at 12px, showing the running version and opening the repository. When a newer release exists it takes the 12% indigo tint and indigo text, gains a 14px `i-up` icon, shows the new version and opens its release notes; the title and label name both versions. Phones hide it with the brand, so there Settings ends with a 12px line of the same links at the tap size.
 - **Job status:** pinned to the sidebar foot. An 8px dot (hairline-strong when idle, indigo when busy) plus a word ("Idle" or the job name), in a `role=status` region.
 - **Tab bar (phone):** five equal tabs, icon (22px) over an 11px label. Active state is the indigo icon inside a pill-shaped tint behind the icon, not a filled tab.
 

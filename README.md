@@ -128,6 +128,7 @@ The container runs as a non-root user (uid 10001), listens on port 8080 and answ
 | `EPG_MAX_DECOMPRESSED_MB` | `1024` | Limit on decompressed guide XML (guards against gzip bombs). |
 | `ALLOW_PRIVATE_SOURCES` | `false` | Allow sources on LAN, loopback or link-local addresses. |
 | `SECURE_COOKIES` | auto | Force the `Secure` cookie flag on (`true`) or off (`false`). |
+| `UPDATE_CHECK` | `true` | Ask GitHub once a day for the latest release and show a newer one in the UI. GitHub sees the server's address and the running version. `false` turns it off. |
 | `DATA_DIR` | `/data` | Where state is stored. |
 | `HOST` | `0.0.0.0` | Address to listen on. Use `127.0.0.1` to keep it local. |
 | `PORT` | `8080` | Listening port. |

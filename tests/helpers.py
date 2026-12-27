@@ -64,6 +64,7 @@ class TempEnv:
             "ADMIN_PASSWORD": "correct-horse",
             "FEED_TOKEN": "feedtoken_0123456789",
             "REFRESH_SECONDS": "0",
+            "UPDATE_CHECK": "false",
             **env,
         }
         self._old = {k: os.environ.get(k) for k in self.env}

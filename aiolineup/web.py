@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import __version__, backup, m3u, rules, xmltv
+from . import __version__, backup, m3u, rules, updates, xmltv
 from .config import Config, _persistent_secret
 from .engine import MAX_NUMBER, Busy, Engine, feed_warnings
 
@@ -444,6 +444,7 @@ class Handler(BaseHTTPRequestHandler):
 
         routes = {
             ("POST", "/logout"): self.api_logout,
+            ("GET", "/about"): lambda: self.send_json(self._about()),
             ("GET", "/overview"): self.api_overview,
             ("GET", "/channels"): lambda: self.api_channels(query),
             ("GET", "/channel"): lambda: self.api_channel(query),
@@ -493,6 +494,17 @@ class Handler(BaseHTTPRequestHandler):
                 "Set-Cookie": f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
             },
         )
+
+    # ---------------- about
+
+    def _about(self) -> dict:
+        """The running version and, when there is one, the newer release."""
+        latest = self.app.engine.available_update()
+        return {
+            "version": __version__,
+            "repo_url": updates.REPO_URL,
+            "update": {"version": latest, "url": updates.release_url(latest)} if latest else None,
+        }
 
     # ---------------- overview
 
@@ -1050,6 +1062,7 @@ class Handler(BaseHTTPRequestHandler):
             {
                 "settings": self.app.db.settings(),
                 "job": self.app.engine.current_job,
+                "about": self._about(),
                 "env": {
                     "refresh_seconds": cfg.refresh_seconds,
                     "request_timeout": cfg.request_timeout,
@@ -1057,6 +1070,7 @@ class Handler(BaseHTTPRequestHandler):
                     "epg_max_download_mb": cfg.epg_max_download_bytes // 2**20,
                     "epg_max_decompressed_mb": cfg.epg_max_decompressed_bytes // 2**20,
                     "allow_private_sources": cfg.allow_private_sources,
+                    "update_check": cfg.update_check,
                     "public_url": cfg.public_url,
                     "admin_user": cfg.admin_user,
                 },

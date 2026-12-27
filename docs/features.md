@@ -121,6 +121,10 @@ The README gives the overview. This page lists the exact rules the service follo
   The exception: a missing feed file is built before the server starts, and a failed build does
   not stop the app.
 * The UI is vanilla JS and CSS with no build step (`aiolineup/static/`).
+* The version tag beside the name opens the repository. Once a day the worker asks GitHub for
+  the latest release (`updates.py`); when it is newer, the tag shows that version and opens its
+  release notes. On phones the same links end the Settings page. A failed check is only logged,
+  and `UPDATE_CHECK=false` turns the check off. Nothing updates by itself.
 
 ## Security
 

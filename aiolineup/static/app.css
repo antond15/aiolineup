@@ -27,10 +27,16 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 /* ---------------------------------------------------------------- shell */
 .app { display: grid; grid-template-columns: var(--nav-w) minmax(0, 1fr); min-height: 100vh; }
 .nav { background: var(--panel); border-right: 1px solid var(--border); padding: 18px 10px; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; height: 100vh; }
-.brand { font-weight: 700; font-size: 15px; padding: 2px 10px 16px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; padding: 1px 10px 15px; }
 .nav a { color: var(--muted); text-decoration: none; display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 10px; border-radius: var(--radius-sm); }
 .nav a:hover { background: var(--raised); color: var(--text); }
 .nav a.active { background: var(--accent-tint); color: var(--accent); font-weight: 600; }
+.brand .version { min-height: 24px; padding: 0 7px; gap: 3px; border-radius: 5px; background: var(--raised); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.brand .version:hover { background: var(--raised-hover); }
+.brand .version.new { background: var(--accent-tint); color: var(--accent); }
+.brand .version.new:hover { color: var(--accent-hover); }
+.brand .version .ico { width: 14px; height: 14px; }
+.about { display: none; }
 .job { position: fixed; left: 0; bottom: 0; width: var(--nav-w); padding: 14px 20px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--border); background: var(--panel); }
 .job::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); flex: none; }
 .job.busy { color: var(--text); }
@@ -327,6 +333,8 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
   h1 { font-size: 20px; }
   .nav { position: fixed; inset: auto 0 0 0; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding: 0 4px env(safe-area-inset-bottom); flex-direction: row; gap: 0; border-right: 0; border-top: 1px solid var(--border); z-index: 30; }
   .brand { display: none; }
+  .about { display: flex; flex-wrap: wrap; gap: 0 20px; margin: 0; font-size: 12px; }
+  .about a { display: inline-flex; align-items: center; min-height: var(--tap); }
   .nav a { flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: 3px; font-size: 11px; padding: 0; border-radius: 0; }
   .nav a .ico { width: 22px; height: 22px; }
   .nav a span { white-space: nowrap; }

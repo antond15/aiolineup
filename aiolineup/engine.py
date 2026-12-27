@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import fetch, m3u, xmltv
+from . import __version__, fetch, m3u, updates, xmltv
 from .config import Config
 from .db import Database
 
@@ -244,6 +244,10 @@ class Engine:
         # Held by the worker while it runs a job, and by replace_all while it swaps the data.
         self.job_lock = threading.Lock()
         self._generation = 0  # bumped by replace_all; a job taken before it is dropped
+        self._next_update_check: float | None = None
+        if cfg.update_check:
+            checked_at = (db.get_kv("update_check") or {}).get("checked_at", 0)
+            self._next_update_check = min(checked_at, time.time()) + updates.CHECK_SECONDS
         self._stop = False
         self._thread: threading.Thread | None = None
 
@@ -1374,6 +1378,34 @@ class Engine:
         last = self.db.get_kv("last_scheduled_refresh", 0) or 0
         return last + self.cfg.refresh_seconds
 
+    def _update_check_due(self) -> bool:
+        return self._next_update_check is not None and self._next_update_check <= time.time()
+
+    def check_for_update(self) -> None:
+        """Remember the newest release. A failed check keeps the last answer until tomorrow."""
+        now = time.time()
+        # In memory first: a database that cannot be written must not repeat the check at once.
+        self._next_update_check = now + updates.CHECK_SECONDS
+        self.current_job = "Checking for updates"
+        latest = (self.db.get_kv("update_check") or {}).get("latest")
+        try:
+            latest = updates.fetch_latest(
+                self.cfg.cache_dir / "release.download",
+                timeout=self.cfg.request_timeout,
+                allow_private=self.cfg.allow_private_sources,
+            )
+        except fetch.FetchError as exc:
+            log.warning("update check failed: %s", exc)
+        self.db.set_kv("update_check", {"checked_at": now, "latest": latest})
+
+    def available_update(self) -> str | None:
+        """The newest known release when it is newer than the running version."""
+        if not self.cfg.update_check:
+            return None
+        latest = (self.db.get_kv("update_check") or {}).get("latest")
+        newest, running = updates.parse_version(latest), updates.parse_version(__version__)
+        return latest if newest and running and newest > running else None
+
     def epg_pending(self) -> bool:
         """Is a guide build queued or running (so coverage may be about to change)?"""
         job = self.current_job or ""
@@ -1408,7 +1440,13 @@ class Engine:
                         break
                     if self._pending_epg_at is not None and self._pending_epg_at <= now:
                         break
-                    deadlines = [t for t in (scheduled, self._pending_epg_at) if t is not None]
+                    if self._update_check_due():
+                        break
+                    deadlines = [
+                        t
+                        for t in (scheduled, self._pending_epg_at, self._next_update_check)
+                        if t is not None
+                    ]
                     self._cond.wait(timeout=max(1.0, min(deadlines) - now) if deadlines else None)
                 refresh_ids = self._pending_refresh
                 self._pending_refresh = set()
@@ -1424,6 +1462,8 @@ class Engine:
                     continue  # an import swapped the data and queued everything again
                 try:
                     self._execute(refresh_ids, do_playlist, refresh_metadata)
+                    if self._update_check_due():
+                        self.check_for_update()
                 except Exception:  # noqa: BLE001 - never let the worker die
                     log.exception("background job failed")
                 finally:

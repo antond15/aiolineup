@@ -82,6 +82,20 @@ class WebTests(WebCase):
             resp, _ = self.request(method, path)
             self.assertEqual(resp.status, 401, path)
 
+    def test_about(self):
+        self.assertEqual(self.request("GET", "/api/about")[0].status, 401)
+        cookie = self.login()
+        _, data = self.request("GET", "/api/about", cookie=cookie)
+        about = json.loads(data)
+        self.assertEqual(about["version"], web.__version__)
+        self.assertIsNone(about["update"])
+        with mock.patch.object(self.env.engine, "available_update", return_value="99.0.0"):
+            _, data = self.request("GET", "/api/about", cookie=cookie)
+        self.assertEqual(
+            json.loads(data)["update"],
+            {"version": "99.0.0", "url": f"{about['repo_url']}/releases/tag/v99.0.0"},
+        )
+
     def test_wrong_password(self):
         resp, _ = self.request(
             "POST",

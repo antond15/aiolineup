@@ -21,7 +21,8 @@ web.py (http.server, ≤32 connections) ── queues jobs ──> engine.py wor
 
 A timer queues refreshes every `REFRESH_SECONDS` (6 h). Conditional requests (ETag /
 Last-Modified) make an unchanged source cost one request. Selection changes rebuild the guide
-from the cache after a 15 s debounce.
+from the cache after a 15 s debounce. The worker also looks up the latest GitHub release once a
+day (`updates.py`, off with `UPDATE_CHECK=false`) and keeps the answer in `kv`.
 
 ## Repository layout
 

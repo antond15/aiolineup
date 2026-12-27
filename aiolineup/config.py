@@ -28,8 +28,10 @@ def _int(name: str, default: int, minimum: int) -> int:
     return value
 
 
-def _bool(name: str) -> bool:
+def _bool(name: str, default: bool = False) -> bool:
     raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
     return raw in {"1", "true", "yes", "on"}
 
 
@@ -48,6 +50,7 @@ class Config:
     epg_max_download_bytes: int
     epg_max_decompressed_bytes: int
     allow_private_sources: bool
+    update_check: bool
     secure_cookies: bool | None  # None = decide from X-Forwarded-Proto
 
     @property
@@ -110,6 +113,7 @@ def load() -> Config:
         epg_max_download_bytes=_int("EPG_MAX_DOWNLOAD_MB", 200, 1) * MiB,
         epg_max_decompressed_bytes=_int("EPG_MAX_DECOMPRESSED_MB", 1024, 1) * MiB,
         allow_private_sources=_bool("ALLOW_PRIVATE_SOURCES"),
+        update_check=_bool("UPDATE_CHECK", True),
         secure_cookies=None if secure in {"", "auto"} else _bool("SECURE_COOKIES"),
     )
 

@@ -162,8 +162,33 @@ function freshMain() {
 
 // The app shows with the first reply that is not a 401, never over the login form.
 function showApp() {
-  if ($("#login").hidden) $("#app").hidden = false;
+  if (!$("#login").hidden) return;
+  $("#app").hidden = false;
+  loadVersion();
 }
+
+// The tag beside the brand: the running version, or the newer release once there is one.
+// Asked again at most hourly, so a tab left open still learns of an update.
+let versionAt = -Infinity;
+async function loadVersion() {
+  if (performance.now() - versionAt < 3600e3) return;
+  versionAt = performance.now();
+  try {
+    const { version, repo_url, update } = await api("GET", "/about");
+    const label = update ? `Update available: v${update.version}. You are running v${version}.` : `Version v${version}, open the repository`;
+    const el = $("#version");
+    el.href = update ? update.url : repo_url;
+    el.title = label;
+    el.setAttribute("aria-label", label);
+    el.classList.toggle("new", !!update);
+    fill(el, update ? icon("up") : null, `v${update ? update.version : version}`);
+    el.hidden = false;
+  } catch { versionAt = -Infinity; } // the next reply tries again
+}
+// Phones hide the brand, so Settings ends with the same facts there.
+const aboutLine = ({ version, repo_url, update }) => h("p", { class: "about" },
+  h("a", { href: repo_url, target: "_blank", rel: "noopener", text: `AIOLineup v${version}` }),
+  update ? h("a", { href: update.url, target: "_blank", rel: "noopener", text: `Update available: v${update.version}` }) : null);
 
 function showLogin() {
   leave();
@@ -1408,9 +1433,11 @@ views.settings = async (main) => {
         h("dl", { class: "panel pad envlist" },
           ...[["Admin user", env.admin_user], ["Public URL", env.public_url || "(from request headers)"], ["Refresh interval", env.refresh_seconds ? fmtDur(env.refresh_seconds) : "disabled"],
             ["Request timeout", `${env.request_timeout}s`], ["M3U size limit", `${env.m3u_max_mb} MiB`], ["EPG download limit", `${env.epg_max_download_mb} MiB`],
-            ["EPG decompressed limit", `${env.epg_max_decompressed_mb} MiB`], ["Private network sources", env.allow_private_sources ? "allowed" : "blocked"]]
+            ["EPG decompressed limit", `${env.epg_max_decompressed_mb} MiB`], ["Private network sources", env.allow_private_sources ? "allowed" : "blocked"],
+            ["Update check", env.update_check ? "daily" : "disabled"]]
             .map(([k, v]) => h("div", { class: "row" }, h("dt", { text: k }), h("dd", { text: v }))))),
-      h("div", {}, btn("logout", "Sign out", { onclick: () => api("POST", "/logout").then(showLogin).catch(fail) }))),
+      h("div", {}, btn("logout", "Sign out", { onclick: () => api("POST", "/logout").then(showLogin).catch(fail) })),
+      aboutLine(d.about)),
   );
 };
 

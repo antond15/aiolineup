@@ -21,6 +21,7 @@ services:
       - 'M3U_MAX_MB=${M3U_MAX_MB:-20}'
       - 'EPG_MAX_DOWNLOAD_MB=${EPG_MAX_DOWNLOAD_MB:-200}'
       - 'EPG_MAX_DECOMPRESSED_MB=${EPG_MAX_DECOMPRESSED_MB:-1024}'
+      - 'UPDATE_CHECK=${UPDATE_CHECK:-true}'
       - 'LOG_LEVEL=${LOG_LEVEL:-INFO}'
     volumes:
       - 'aiolineup_data:/data'
