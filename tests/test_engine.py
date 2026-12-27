@@ -6,6 +6,7 @@ import threading
 import time
 import tracemalloc
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -540,8 +541,6 @@ class EngineTests(unittest.TestCase):
         self.up.content[url] = path.read_bytes()
 
     def epg(self):
-        import xml.etree.ElementTree as ET
-
         root = ET.parse(self.engine.epg_path).getroot()
         return (
             [c.get("id") for c in root.findall("channel")],
@@ -739,13 +738,51 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(entries[0].attr("tvg-logo"), "https://l/sky.png")
         self.assertIn('src="https://l/sky.png"', self.engine.epg_path.read_text())
 
+    def test_attribute_of_only_forbidden_characters_takes_the_channel_value(self):
+        self.up.content["https://a/a.m3u"] = (
+            '#EXTM3U\n#EXTINF:-1 tvg-id="x.uk" tvg-logo="\uffff" tvg-country="\ufffe",X\nhttps://s/1\n'
+            '#EXTINF:-1 tvg-id="x.uk" tvg-logo="https://l/x.png",X\nhttps://s/2\n'
+        ).encode()
+        self.refresh(1)
+        self.engine.set_selection(["id:x.uk"], [])
+        self.engine.build_playlist()
+        for e in self.playlist():
+            self.assertEqual(e.attr("tvg-logo"), "https://l/x.png")
+            self.assertEqual(e.attr("tvg-country"), "UK")
+
+    def test_broken_and_clean_spelling_of_an_id_stay_two_channels(self):
+        self.up.content["https://a/a.m3u"] = (
+            '#EXTM3U\n#EXTINF:-1 tvg-id="x\uffff.uk",X1\nhttps://s/1\n'
+            '#EXTINF:-1 tvg-id="x.uk",X2\nhttps://s/2\n'
+        ).encode()
+        self.refresh(1)
+        self.engine.set_selection(["id:x\uffff.uk"], [])
+        self.engine.set_selection(["id:x.uk"], [])
+        self.engine.build_playlist()
+        self.engine.build_epg()
+        pairs = {"x.uk": "X1", "x.uk~2": "X2"}
+        self.assertEqual({e.tvg_id: e.title for e in self.playlist()}, pairs)
+        root = ET.parse(self.engine.epg_path).getroot()
+        self.assertEqual({c.get("id"): c.findtext("display-name") for c in root}, pairs)
+
+    def test_language_lookup_uses_the_cleaned_id(self):
+        self.db.set_kv("settings", {"enrich_languages": True, "metadata_url": "https://m/f.json"})
+        self.up.content["https://m/f.json"] = json.dumps(
+            [{"channel": "x.uk", "id": "SD", "is_main": True, "languages": ["eng"]}]
+        ).encode()
+        self.up.content["https://a/a.m3u"] = (
+            '#EXTM3U\n#EXTINF:-1 tvg-id="x\uffff.uk",X\nhttps://s/1\n'
+        ).encode()
+        self.refresh(1)
+        self.engine.refresh_languages()
+        self.assertEqual(self.engine.catalog()["id:x\uffff.uk"].languages, ["eng"])
+
     def test_feeds_read_correctly_by_aiostreams_m3u_reader(self):
         # Mirrors AIOStreams' M3U reader (builtins/m3u at 89f03f6): a channel is the pair
         # tvg-id + title, a guide channel matches by lowercase id, then id without
         # @sd|hd|fhd|uhd|4k, then tvg-name/name against display names of channels that have
         # programmes (names compared lowercase, [\s_]+ as one space).
         import re
-        import xml.etree.ElementTree as ET
 
         self.up.content["https://a/a.m3u"] = (
             b"#EXTM3U\n"
@@ -1230,8 +1267,6 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(stats["channels"], 1)
 
     def test_own_name_and_logo_reach_both_feeds_and_reset(self):
-        import xml.etree.ElementTree as ET
-
         self.refresh()
         self.engine.set_selection([self.RB, self.SP], [])
         self.engine.set_edit(self.RB, name="Red Bull, Österreich", logo="https://my/rb.png")

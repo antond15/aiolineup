@@ -753,7 +753,7 @@ class Engine:
         for row in self.db.query(
             "SELECT DISTINCT channel_key FROM streams WHERE channel_key LIKE 'id:%'"
         ):
-            tid = row["channel_key"][3:]
+            tid = m3u.xml_safe(row["channel_key"][3:])  # the catalogue looks up cleaned ids
             wanted.add(tid)
             wanted.add(m3u.split_tvg_id(tid)[0])
         wanted_key = hashlib.sha1("\n".join(sorted(wanted)).encode()).hexdigest()
@@ -1037,7 +1037,7 @@ class Engine:
                     if not on:
                         continue
                     directives = json.loads(row["directives"])
-                    attrs = json.loads(row["attrs"])
+                    attrs = {k: m3u.xml_safe(v) for k, v in json.loads(row["attrs"]).items()}
                     lower = {k.lower() for k, v in attrs.items() if v.strip()}
                     # One id and one title per channel, the same in the guide: AIOStreams merges
                     # streams only when tvg-id and title both match, and falls back to
