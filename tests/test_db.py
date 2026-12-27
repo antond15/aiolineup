@@ -11,6 +11,12 @@ from aiolineup.db import SCHEMA_VERSION, Database, _Conn
 
 V5_SCHEMA = (Path(__file__).parent / "fixtures" / "schema_v5.sql").read_text()
 V6_SCHEMA = (Path(__file__).parent / "fixtures" / "schema_v6.sql").read_text()
+V7_SCHEMA = (Path(__file__).parent / "fixtures" / "schema_v7.sql").read_text()
+# The columns of `sources` up to v7. v8 adds more, so rows are compared on these.
+V7_SOURCE_COLUMNS = (
+    "id, kind, name, url, enabled, priority, created_at, last_attempt, last_success, last_error,"
+    " etag, last_modified, item_count, size_bytes, fragment_key"
+)
 
 
 class _FailingConn:
@@ -161,13 +167,17 @@ def _old_file(tmp: str, version: int) -> Path:
 
 
 def _snapshot(conn, skip: tuple[str, ...]) -> dict[str, list[str]]:
-    """Every row of every table not in `skip`, order-independent."""
+    """Every row of every table not in `skip`, order-independent (sources: its v7 columns)."""
     names = [
         r[0]
         for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         if r[0] not in skip and not r[0].startswith("sqlite_")
     ]
-    return {n: sorted(repr(tuple(r)) for r in conn.execute(f"SELECT * FROM {n}")) for n in names}
+    cols = {"sources": V7_SOURCE_COLUMNS}
+    return {
+        n: sorted(repr(tuple(r)) for r in conn.execute(f"SELECT {cols.get(n, '*')} FROM {n}"))
+        for n in names
+    }
 
 
 def _shape(conn) -> dict:
@@ -509,6 +519,327 @@ class V6MigrationTests(unittest.TestCase):
             db = Database(path)  # and the next start upgrades it
             try:
                 self.assertEqual(db.one("SELECT count(*) FROM category_overrides")[0], 4)
+            finally:
+                db.close()
+
+
+def _v7_file(tmp: str) -> Path:
+    """A database as a real v7 install has it: several sources of both kinds with every column
+    set or NULL, and rows in every table, above all in the four that reference `sources`."""
+    path = Path(tmp) / "aiolineup.db"
+    conn = _raw(path)
+    conn.executescript(V7_SCHEMA)
+    with conn:
+        conn.executemany(
+            f"INSERT INTO sources ({V7_SOURCE_COLUMNS})"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    2,
+                    "m3u",
+                    "Čtyřka",
+                    "https://a/a.m3u?user=me&pass=x%20y",
+                    1,
+                    10,
+                    100.25,
+                    7.5,
+                    6.5,
+                    "Skipped 2 malformed entries.",
+                    '"e1"',
+                    "Mon, 01 Jan 2026",
+                    3,
+                    999,
+                    None,
+                ),
+                (
+                    5,
+                    "m3u",
+                    "Off",
+                    "https://b/b.m3u",
+                    0,
+                    0,
+                    101.0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    0,
+                    0,
+                    None,
+                ),
+                (
+                    9,
+                    "xmltv",
+                    "Guide",
+                    "https://g/g.xml",
+                    1,
+                    10,
+                    103.0,
+                    8.0,
+                    8.0,
+                    None,
+                    "W/e",
+                    None,
+                    2,
+                    5,
+                    "abc",
+                ),
+                (
+                    12,
+                    "xmltv",
+                    "Guide 2",
+                    "https://g/2.xml",
+                    1,
+                    10000,
+                    104.0,
+                    9.0,
+                    None,
+                    "HTTP 500",
+                    None,
+                    None,
+                    1,
+                    4,
+                    "def",
+                ),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO streams VALUES (?, ?, ?, ?, ?, '-1', ?, ?)",
+            [
+                (2, 0, "id:ct1.cz", "ČT1", "https://s/0", '{"tvg-id": "CT1.cz"}', "[]"),
+                (2, 1, "name:arte", "arte", "https://s/1", "{}", '["#EXTVLCOPT:x=1"]'),
+                (2, 2, "id:ct1.cz", "ČT1", "https://s/2", "{}", "[]"),
+                (5, 0, "id:zdf.de", "ZDF", "https://s/3", "{}", "[]"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO selections VALUES (?, ?, ?, ?)",
+            [("id:ct1.cz", "ČT1", 1.0, 3), ("id:zdf.de", "ZDF", 2.0, 1), ("id:gone", "G", 3.0, 7)],
+        )
+        conn.execute("INSERT INTO stream_prefs VALUES ('id:ct1.cz', 'sig', 1, 0)")
+        conn.execute("INSERT INTO channel_edits VALUES ('id:ct1.cz', 'Jednička', NULL)")
+        conn.executemany(
+            "INSERT INTO category_overrides VALUES (?, ?, ?)",
+            [("id:ct1.cz", 1, "Zprávy"), ("id:ct1.cz", 2, "Kids")],
+        )
+        conn.executemany(
+            "INSERT INTO epg_mappings VALUES (?, ?, ?)",
+            [
+                ("id:ct1.cz", "CT1.cz", 9),  # pinned: DROP TABLE under foreign keys clears it
+                ("id:zdf.de", "ZDF.de", 12),
+                ("id:gone", "", None),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO epg_channels VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (9, "CT1.cz", "ct1.cz", "ČT1", 4, 1, 2),
+                (9, "ZDF.de", "zdf.de", "ZDF", 0, None, None),
+                (12, "CT1.cz", "ct1.cz", "CT 1", 1, 5, 6),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO epg_schedule VALUES (?, ?, ?, ?, ?)",
+            [(9, "ct1.cz", 1, 2, "Zprávy"), (9, "ct1.cz", 2, 3, "Film"), (12, "ct1.cz", 5, 6, "X")],
+        )
+        conn.execute("INSERT INTO meta_languages VALUES ('ct1.cz', '[\"ces\"]')")
+        conn.execute("INSERT INTO kv VALUES ('settings', '{\"epg_days\": 3}')")
+        conn.execute("PRAGMA user_version = 7")
+    conn.close()
+    return path  # fmt: skip
+
+
+SOURCE_CHILDREN = {"streams": 4, "epg_mappings": 3, "epg_channels": 3, "epg_schedule": 3}
+
+
+class _Boom(Exception):
+    pass
+
+
+class _FailAt:
+    """A connection that raises _Boom instead of running its n-th statement."""
+
+    def __init__(self, conn, n: int):
+        self._conn, self._left = conn, n
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def execute(self, sql, *args):
+        if self._left == 0:
+            raise _Boom
+        self._left -= 1
+        return self._conn.execute(sql, *args)
+
+
+class V7MigrationTests(unittest.TestCase):
+    """v8 rebuilds `sources`, which four tables reference. Safe because foreign keys are off
+    before the upgrade transaction opens: with them on, DROP TABLE deletes the rows of every
+    child table and unpins every guide mapping."""
+
+    def assert_untouched_v7(self, path: Path, before: dict, schema: list) -> None:
+        raw = _raw(path)
+        try:
+            self.assertEqual(raw.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(_snapshot(raw, skip=()), before)
+            self.assertEqual(self.schema(raw), schema)
+        finally:
+            raw.close()
+
+    @staticmethod
+    def schema(conn) -> list:
+        return [tuple(r) for r in conn.execute("SELECT * FROM sqlite_master ORDER BY type, name")]
+
+    def before(self, path: Path) -> tuple[dict, list]:
+        raw = _raw(path)
+        try:
+            return _snapshot(raw, skip=()), self.schema(raw)
+        finally:
+            raw.close()
+
+    def test_every_row_of_every_table_survives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _v7_file(tmp)
+            before, _ = self.before(path)
+            self.assertTrue(all(before.values()))  # no table is empty, so none passes unproven
+            self.assertEqual({t: len(before[t]) for t in SOURCE_CHILDREN}, SOURCE_CHILDREN)
+            db = Database(path)
+            try:
+                self.assertEqual(db.one("PRAGMA user_version")[0], 8)
+                self.assertEqual(_snapshot(db.conn(), skip=()), before)
+                self.assertEqual(db.one("PRAGMA integrity_check")[0], "ok")
+                self.assertEqual(db.query("PRAGMA foreign_key_check"), [])
+                added = "username, password, provider_key, account, guide_last_attempt,"
+                added += " guide_last_success, guide_last_error, guide_etag, guide_last_modified,"
+                added += " use_guide, guide_item_count, guide_size_bytes"
+                self.assertEqual(
+                    [tuple(r) for r in db.query(f"SELECT {added} FROM sources")],
+                    [(None,) * 9 + (0, 0, 0)] * 4,
+                )
+            finally:
+                db.close()
+
+    def test_foreign_keys_work_again_after_the_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(_v7_file(tmp))
+            try:
+                self.assertEqual(db.one("PRAGMA foreign_keys")[0], 1)
+                with db.conn() as c:
+                    c.execute("DELETE FROM sources WHERE id = 9")
+                for table, column in (("streams", 4), ("epg_channels", 1), ("epg_schedule", 1)):
+                    self.assertEqual(db.one(f"SELECT count(*) FROM {table}")[0], column)
+                self.assertEqual(
+                    [r[0] for r in db.query("SELECT source_id FROM epg_mappings ORDER BY 1")],
+                    [None, None, 12],
+                )
+                with self.assertRaises(sqlite3.IntegrityError), db.conn() as c:
+                    c.execute("INSERT INTO epg_schedule VALUES (99, 'x', 1, 2, 'no such source')")
+            finally:
+                db.close()
+
+    def test_a_failure_at_any_statement_leaves_the_v7_file(self):
+        real = Database._migrate
+        for n in range(50):
+
+            def failing(c, version, n=n):
+                real(_FailAt(c, n), version)
+
+            with self.subTest(statement=n), tempfile.TemporaryDirectory() as tmp:
+                path = _v7_file(tmp)
+                before, schema = self.before(path)
+                with mock.patch.object(Database, "_migrate", staticmethod(failing)):
+                    try:
+                        Database(path).close()
+                        break  # n is past the last statement: every one has failed once
+                    except _Boom:
+                        pass
+                self.assert_untouched_v7(path, before, schema)
+                db = Database(path)  # and the next start upgrades it
+                self.assertEqual(_snapshot(db.conn(), skip=()), before)
+                db.close()
+        self.assertTrue(5 <= n < 49, n)  # create, copy, drop, rename and check at least
+
+    def test_a_failure_after_the_last_statement_leaves_the_v7_file(self):
+        real = Database._migrate
+
+        def after(c, version):
+            real(c, version)
+            assert c.execute("SELECT username FROM sources").fetchall()  # rebuilt, uncommitted
+            raise RuntimeError("boom")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _v7_file(tmp)
+            before, schema = self.before(path)
+            with (
+                mock.patch.object(Database, "_migrate", staticmethod(after)),
+                self.assertRaises(RuntimeError),
+            ):
+                Database(path)
+            self.assert_untouched_v7(path, before, schema)
+
+    def test_the_rebuild_refuses_to_run_with_foreign_keys_on(self):
+        """The one way to lose the child rows: the step must stop before it drops anything."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _v7_file(tmp)
+            before, schema = self.before(path)
+            raw = _raw(path)  # foreign keys on, as in any connection outside the upgrade
+            raw.execute("BEGIN IMMEDIATE")
+            raw.execute("PRAGMA foreign_keys=OFF")  # ignored inside a transaction
+            with self.assertRaisesRegex(RuntimeError, "foreign keys"):
+                Database._migrate(raw, 7)
+            raw.execute("COMMIT")
+            raw.close()
+            self.assert_untouched_v7(path, before, schema)
+
+    def test_a_row_that_was_already_orphaned_does_not_stop_the_upgrade(self):
+        """The sqlite3 shell deletes sources without cascading; the app must still start."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _v7_file(tmp)
+            raw = sqlite3.connect(path)
+            raw.execute("DELETE FROM sources WHERE id = 5")
+            raw.commit()
+            raw.close()
+            before, _ = self.before(path)
+            db = Database(path)
+            try:
+                self.assertEqual(_snapshot(db.conn(), skip=()), before)
+            finally:
+                db.close()
+
+    def test_migrated_file_has_the_shape_of_a_new_one(self):
+        def sources_sql(conn):
+            sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'sources'").fetchone()[0]
+            return sql.replace('"sources"', "sources")  # RENAME quotes the name
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Database(Path(tmp) / "new.db").close()
+            fresh = _raw(Path(tmp) / "new.db")
+            Database(_v7_file(tmp)).close()
+            migrated = _raw(Path(tmp) / "aiolineup.db")
+            try:
+                self.assertEqual(_shape(migrated), _shape(fresh))
+                self.assertEqual(sources_sql(migrated), sources_sql(fresh))
+                for table in SOURCE_CHILDREN:
+                    keys = [
+                        [tuple(r) for r in c.execute(f"PRAGMA foreign_key_list({table})")]
+                        for c in (migrated, fresh)
+                    ]
+                    self.assertEqual(keys[0], keys[1])
+                    self.assertEqual(keys[0][0][2], "sources")
+            finally:
+                fresh.close()
+                migrated.close()
+
+    def test_kinds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(_v7_file(tmp))
+            insert = "INSERT INTO sources (kind, name, url, created_at) VALUES (?, 'x', 'y', 0)"
+            try:
+                with db.conn() as c:
+                    c.execute(insert, ("xtream",))
+                with self.assertRaises(sqlite3.IntegrityError), db.conn() as c:
+                    c.execute(insert, ("other",))
             finally:
                 db.close()
 

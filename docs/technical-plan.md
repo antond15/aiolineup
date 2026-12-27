@@ -42,7 +42,7 @@ CSP, upstream text via `textContent` only. Secrets from env or `/data` only.
 
 SQLite tables: `sources`, `streams`, `selections`, `stream_prefs`, `channel_edits`,
 `epg_mappings`, `epg_channels`, `epg_schedule`, `category_overrides`, `meta_languages`, `kv`.
-Schema version in `PRAGMA user_version` (currently 7),
+Schema version in `PRAGMA user_version` (currently 8),
 migrated in `db.py` on start; every start queues a rebuild of both feeds from cached data on
 the worker (a missing file is built before the server starts), since a release usually changes the
 output rules. `epg_schedule` holds every guide channel's programmes from scan

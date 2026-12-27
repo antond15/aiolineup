@@ -34,7 +34,9 @@ no separate migration step, and a downgrade is not supported. Each upgrade runs 
 transaction, so a failed one keeps the old data and schema version (new empty tables may already
 have been added) and the app does not start. Schema 6 (channel
 numbers) makes the number required: an older image on a v6 file cannot select channels, so a
-rollback past it needs a copy of `/data` taken before the upgrade.
+rollback past it needs a copy of `/data` taken before the upgrade. Schema 8 rebuilds the `sources`
+table, which four tables reference, so the upgrade runs with foreign keys off (switched off before
+its transaction opens) and checks the references before it commits.
 
 ## Healthchecks
 

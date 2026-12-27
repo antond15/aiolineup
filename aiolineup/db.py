@@ -12,7 +12,7 @@ from typing import Any
 
 from . import m3u
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Shared by SCHEMA and the v6 step, which rebuilds the table under a temporary name.
 _SELECTIONS = """CREATE TABLE IF NOT EXISTS {table} (
@@ -31,13 +31,12 @@ _CATEGORIES = """CREATE TABLE IF NOT EXISTS {table} (
     PRIMARY KEY (channel_key, position)
 );"""
 
-SCHEMA = (
-    """
-CREATE TABLE IF NOT EXISTS sources (
+# Shared by SCHEMA and the v8 step, like _SELECTIONS.
+_SOURCES = """CREATE TABLE IF NOT EXISTS {table} (
     id INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL CHECK (kind IN ('m3u', 'xmltv')),
+    kind TEXT NOT NULL CHECK (kind IN ('m3u', 'xmltv', 'xtream')),
     name TEXT NOT NULL,
-    url TEXT NOT NULL,
+    url TEXT NOT NULL,  -- xtream: the server's base address, never with the login
     enabled INTEGER NOT NULL DEFAULT 1,
     priority INTEGER NOT NULL DEFAULT 100,
     created_at REAL NOT NULL,
@@ -48,8 +47,26 @@ CREATE TABLE IF NOT EXISTS sources (
     last_modified TEXT,
     item_count INTEGER NOT NULL DEFAULT 0,
     size_bytes INTEGER NOT NULL DEFAULT 0,
-    fragment_key TEXT
-);
+    fragment_key TEXT,
+    -- The rest is for xtream sources only (NULL or 0 on the others).
+    username TEXT,
+    password TEXT,  -- sent to the provider, never shown by the API or logged
+    provider_key TEXT,  -- rules.provider_key(url) when added; part of the channel keys
+    use_guide INTEGER NOT NULL DEFAULT 0,  -- take the provider's guide as well
+    account TEXT,  -- JSON of what the provider last said about the account
+    -- The guide has its own status: a failing guide must not mark the channels as failing.
+    guide_last_attempt REAL,
+    guide_last_success REAL,
+    guide_last_error TEXT,
+    guide_item_count INTEGER NOT NULL DEFAULT 0,
+    guide_size_bytes INTEGER NOT NULL DEFAULT 0,
+    guide_etag TEXT,
+    guide_last_modified TEXT
+);"""
+
+SCHEMA = (
+    _SOURCES.format(table="sources")
+    + """
 
 -- Last successfully parsed playlist entries per M3U source.
 CREATE TABLE IF NOT EXISTS streams (
@@ -164,9 +181,15 @@ class Database:
                 c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         elif version < SCHEMA_VERSION:
             try:
-                with conn as c:  # one transaction: a failed upgrade leaves the file as it was
-                    self._migrate(c, version)
-                    c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                # Off before the transaction opens, because inside one the pragma is ignored:
+                # with foreign keys on, the v8 step's DROP TABLE empties the child tables.
+                conn.execute("PRAGMA foreign_keys=OFF")
+                try:
+                    with conn as c:  # one transaction: a failed upgrade leaves the file as it was
+                        self._migrate(c, version)
+                        c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                finally:
+                    conn.execute("PRAGMA foreign_keys=ON")
             except BaseException:
                 self.close()
                 raise
@@ -198,6 +221,9 @@ class Database:
         if version < 7:
             # category_overrides becomes an ordered list; each saved category is item 1.
             _list_categories(c)
+        if version < 8:
+            # sources gains the xtream kind and its columns; a CHECK can only change by rebuild.
+            _rebuild_sources(c)
 
     def conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -296,6 +322,25 @@ def _list_categories(c) -> None:
     )
     c.execute("DROP TABLE category_overrides")
     c.execute("ALTER TABLE category_overrides_v7 RENAME TO category_overrides")
+
+
+def _rebuild_sources(c) -> None:
+    """v8: rebuild sources with the xtream kind and columns; every row keeps its id and values.
+    Four tables reference sources, so this runs only with foreign keys off."""
+    if c.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise RuntimeError("sources cannot be rebuilt while foreign keys are on")
+    orphans = set(map(tuple, c.execute("PRAGMA foreign_key_check")))
+    columns = (
+        "id, kind, name, url, enabled, priority, created_at, last_attempt, last_success,"
+        " last_error, etag, last_modified, item_count, size_bytes, fragment_key"
+    )
+    c.execute(_SOURCES.format(table="sources_v8"))
+    c.execute(f"INSERT INTO sources_v8 ({columns}) SELECT {columns} FROM sources")
+    c.execute("DROP TABLE sources")
+    c.execute("ALTER TABLE sources_v8 RENAME TO sources")
+    # Rows orphaned before the upgrade stay as they were; a new one means the rebuild is wrong.
+    if set(map(tuple, c.execute("PRAGMA foreign_key_check"))) - orphans:
+        raise sqlite3.IntegrityError("the upgrade would leave rows without their source")
 
 
 def _fold(value):
