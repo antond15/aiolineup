@@ -14,6 +14,7 @@ REPO_URL = "https://github.com/antond15/aiolineup"
 LATEST_URL = "https://api.github.com/repos/antond15/aiolineup/releases/latest"
 CHECK_SECONDS = 24 * 3600
 MAX_BYTES = 1024 * 1024  # the answer carries the release notes
+TOTAL_TIMEOUT = 15  # seconds; refreshes wait for the worker meanwhile
 
 
 def parse_version(text: object) -> tuple[int, ...] | None:
@@ -30,16 +31,30 @@ def fetch_latest(tmp: Path, *, timeout: float, allow_private: bool) -> str:
     """The newest release as "1.2.3". Raises FetchError when it cannot be read."""
     try:
         fetch.download_to_file(
-            LATEST_URL, tmp, timeout=timeout, max_bytes=MAX_BYTES, allow_private=allow_private
+            LATEST_URL,
+            tmp,
+            timeout=timeout,
+            max_bytes=MAX_BYTES,
+            allow_private=allow_private,
+            total_timeout=TOTAL_TIMEOUT,
         )
         fh, reader = fetch.open_maybe_gzip(tmp, MAX_BYTES)
         with fh:
             data = json.loads(reader.read(MAX_BYTES + 1))
-    except (ValueError, OSError, EOFError, zlib.error, RecursionError) as exc:
+    except (
+        fetch.NotModified,
+        ValueError,
+        OSError,
+        EOFError,
+        zlib.error,
+        RecursionError,
+    ) as exc:
         raise fetch.FetchError(f"Unreadable release answer: {exc}") from exc
     finally:
         tmp.unlink(missing_ok=True)
-    version = parse_version(data.get("tag_name") if isinstance(data, dict) else None)
-    if version is None:
+    tag = data.get("tag_name") if isinstance(data, dict) else None
+    version = ".".join(map(str, parse_version(tag) or ()))
+    # Only the exact form release_url() builds, so the link always finds the release.
+    if not version or tag != f"v{version}":
         raise fetch.FetchError("The latest release has no usable version.")
-    return ".".join(map(str, version))
+    return version

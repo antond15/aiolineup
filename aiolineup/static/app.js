@@ -191,6 +191,7 @@ const aboutLine = ({ version, repo_url, update }) => h("p", { class: "about" },
   update ? h("a", { href: update.url, target: "_blank", rel: "noopener", text: `Update available: v${update.version}` }) : null);
 
 function showLogin() {
+  versionAt = -Infinity; // the next session asks again
   leave();
   freshMain();
   $("#app").hidden = true;

@@ -294,6 +294,7 @@ def download(
     allow_private: bool = False,
     etag: str | None = None,
     last_modified: str | None = None,
+    total_timeout: float | None = None,
 ) -> FetchResult:
     """Stream `url` into `sink`. Raises NotModified, FetchError."""
     url = validate_url(url)
@@ -302,7 +303,7 @@ def download(
         headers["If-None-Match"] = etag
     if last_modified:
         headers["If-Modified-Since"] = last_modified
-    deadline = _Deadline(TOTAL_DEADLINE)
+    deadline = _Deadline(total_timeout or TOTAL_DEADLINE)
     try:
         return _follow(url, headers, sink, timeout, max_bytes, allow_private, deadline)
     finally:

@@ -1386,7 +1386,6 @@ class Engine:
         now = time.time()
         # In memory first: a database that cannot be written must not repeat the check at once.
         self._next_update_check = now + updates.CHECK_SECONDS
-        self.current_job = "Checking for updates"
         latest = (self.db.get_kv("update_check") or {}).get("latest")
         try:
             latest = updates.fetch_latest(
@@ -1462,12 +1461,16 @@ class Engine:
                     continue  # an import swapped the data and queued everything again
                 try:
                     self._execute(refresh_ids, do_playlist, refresh_metadata)
-                    if self._update_check_due():
-                        self.check_for_update()
                 except Exception:  # noqa: BLE001 - never let the worker die
                     log.exception("background job failed")
                 finally:
                     self.current_job = None
+            # Outside the lock: it touches no feed data, so a backup import need not wait.
+            if self._update_check_due():
+                try:
+                    self.check_for_update()
+                except Exception:  # noqa: BLE001
+                    log.exception("update check failed")
 
     def replace_all(self, write: Callable[[sqlite3.Connection], None], sources: list[int]) -> None:
         """Replaces the admin's data: `write` runs in one transaction on a database it may

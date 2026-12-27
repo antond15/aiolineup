@@ -41,6 +41,8 @@ class FetchLatestTests(unittest.TestCase):
             b"{}",
             b'{"tag_name": 5}',
             b'{"tag_name": "v1.2.3-beta"}',
+            b'{"tag_name": "1.2.3"}',  # its page is not at /v1.2.3
+            b'{"tag_name": "v01.2.3"}',
             b'{"tag_name": "v1.2.3/../../x"}',
             b"\x1f\x8bbroken",
             gzip.compress(b" " * (updates.MAX_BYTES + 1)),
@@ -48,6 +50,13 @@ class FetchLatestTests(unittest.TestCase):
             with self.subTest(body=body[:40]), self.assertRaises(fetch.FetchError):
                 self.latest(body)
             self.assertFalse(self.tmp.exists())
+
+    def test_unexpected_304_is_a_failed_check(self):
+        with (
+            mock.patch.object(fetch, "download_to_file", side_effect=fetch.NotModified),
+            self.assertRaises(fetch.FetchError),
+        ):
+            updates.fetch_latest(self.tmp, timeout=1, allow_private=False)
 
 
 class UpdateCheckTests(unittest.TestCase):
@@ -101,6 +110,26 @@ class UpdateCheckTests(unittest.TestCase):
             engine._thread.join(3)
         self.assertEqual(engine.available_update(), "2.0.0")
         asked.assert_called_once()
+
+    def test_failing_job_does_not_repeat_or_block_the_check(self):
+        engine = self.env.engine
+        locked = []
+
+        def lookup(*args, **kwargs):
+            locked.append(engine.job_lock.locked())
+            return "2.0.0"
+
+        with (
+            mock.patch.object(updates, "fetch_latest", side_effect=lookup),
+            mock.patch.object(engine, "_execute", side_effect=OSError("disk")) as execute,
+            self.assertLogs("aiolineup", "ERROR"),
+        ):
+            engine.start()
+            time.sleep(0.5)
+            engine.stop()
+            engine._thread.join(3)
+        self.assertEqual(locked, [False])  # one lookup, and an import could run meanwhile
+        self.assertLessEqual(execute.call_count, 2)
 
     def test_disabled(self):
         env = TempEnv(UPDATE_CHECK="false")
