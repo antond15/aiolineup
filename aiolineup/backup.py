@@ -2,7 +2,7 @@
 
 The file holds sources, selections, own categories, names and logos, stream choices, guide
 mappings and settings. It holds no cache, stats, feed token, password or session secret.
-Source URLs are exported exactly (they may carry a login), so the file is private.
+Source URLs and Xtream logins are exported exactly, so the file is private.
 """
 
 from __future__ import annotations
@@ -19,14 +19,26 @@ from .db import DEFAULT_SETTINGS, Database
 from .engine import MAX_CATEGORIES, Engine
 
 FORMAT = "aiolineup-backup"
-VERSION = 1
+VERSION = 2  # 2 added the xtream columns of sources
 MAX_BYTES = 12 * 1024 * 1024
 
 # Section -> (table, columns, order). The columns are the names in the file.
 _SECTIONS = {
     "sources": (
         "sources",
-        ("id", "kind", "name", "url", "enabled", "priority", "created_at"),
+        (
+            "id",
+            "kind",
+            "name",
+            "url",
+            "enabled",
+            "priority",
+            "created_at",
+            "username",
+            "password",
+            "provider_key",
+            "use_guide",
+        ),
         "id",
     ),
     "selections": (
@@ -47,7 +59,9 @@ _SECTIONS = {
     ),
     "epg_mappings": ("epg_mappings", ("channel_key", "epg_id", "source_id"), "channel_key"),
 }
-_BOOL_COLUMNS = {"enabled"}
+_BOOL_COLUMNS = {"enabled", "use_guide"}
+# The last columns of sources and what they are in a version 1 file, which lacks them.
+_ADDED_IN_2 = {"username": None, "password": None, "provider_key": None, "use_guide": False}
 # Derived data a backup never holds and an import clears (the next refresh rebuilds it).
 _DERIVED_KV = (
     "playlist_stats",
@@ -199,6 +213,11 @@ _SPECS: dict[str, dict] = {
         "enabled": _bool,
         "priority": _int(0, 10000),
         "created_at": _time,
+        # Checked together with kind and url in _check_login.
+        "username": _opt(_text(1, 255)),
+        "password": _opt(_text(1, 255)),
+        "provider_key": _opt(_text(1, 2048)),
+        "use_guide": _bool,
     },
     "selections": {
         "channel_key": _text(1, _LONG),
@@ -230,14 +249,31 @@ _SPECS: dict[str, dict] = {
 }
 
 
-def _rows(doc: dict, name: str) -> list[tuple]:
+def _check_login(row: dict) -> None:
+    """An xtream source needs a clean address, a login and its provider key; the other kinds
+    have none of them. Raises ValueError, never naming the values."""
+    if row["kind"] != "xtream":
+        if any(row[col] != empty for col, empty in _ADDED_IN_2.items()):
+            raise ValueError("only an xtream source has a login, provider_key or use_guide")
+        return
+    clean = rules.source_fields({**row, "enabled": True}, False)
+    for col in ("url", "username"):
+        if clean[col] != row[col]:
+            raise ValueError(f"{col} is not in the form the app stores")
+    if not row["provider_key"] or not rules.valid_provider_key(row["provider_key"]):
+        raise ValueError("provider_key is not valid")
+
+
+def _rows(doc: dict, name: str, older: dict[str, Any] | None = None) -> list[tuple]:
     """Checks one section and returns its rows as tuples; the section is dropped from `doc`
-    as it is read, so the parsed text and the checked rows are never both held in full."""
+    as it is read, so the parsed text and the checked rows are never both held in full.
+    `older` gives the last columns a file of an older version lacks, with their values."""
     rows = doc[name]
     if not isinstance(rows, list):
         raise BackupError(f"{name} must be a list.")
     doc[name] = None
-    spec = _SPECS[name]
+    older = older or {}
+    spec = {col: check for col, check in _SPECS[name].items() if col not in older}
     out = []
     for i in range(len(rows)):
         row, rows[i] = rows[i], None
@@ -254,7 +290,7 @@ def _rows(doc: dict, name: str) -> list[tuple]:
                 clean.append(check(row[col]))
             except ValueError as exc:
                 raise BackupError(f"{where}.{col}: {str(exc).rstrip('.')}.") from None
-        out.append(tuple(clean))
+        out.append((*clean, *older.values()))
     return out
 
 
@@ -293,7 +329,12 @@ def check(doc: dict) -> Backup:
     except ValueError:
         raise BackupError("exported_at or app_version is not valid text.") from None
 
-    sources = _rows(doc, "sources")
+    sources = _rows(doc, "sources", _ADDED_IN_2 if version < 2 else None)
+    for i, row in enumerate(sources):
+        try:
+            _check_login(dict(zip(_SPECS["sources"], row, strict=True)))
+        except ValueError as exc:
+            raise BackupError(f"sources[{i}]: {str(exc).rstrip('.')}.") from None
     selections = _rows(doc, "selections")
     categories = _rows(doc, "categories")
     channel_edits = _rows(doc, "channel_edits")
@@ -311,7 +352,8 @@ def check(doc: dict) -> Backup:
     for i, row in enumerate(stream_prefs):
         if row[0] not in selected:
             raise BackupError(f"stream_prefs[{i}].channel_key: not a selected channel.")
-    guides = {r[0] for r in sources if r[1] == "xmltv"}
+    # An xtream source brings a guide; a mapping to it outlives switching that guide off.
+    guides = {r[0] for r in sources if r[1] in ("xmltv", "xtream")}
     for i, row in enumerate(epg_mappings):
         source_id = row[2]
         if source_id is not None and (source_id not in guides or not row[1]):

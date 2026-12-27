@@ -10,7 +10,8 @@ import unittest
 from unittest import mock
 from urllib.parse import quote
 
-from aiolineup import config, web
+from aiolineup import config, rules, web
+from aiolineup import engine as engine_mod
 from aiolineup.web import serve
 from tests.helpers import TempEnv
 
@@ -1196,6 +1197,159 @@ class WebApiTests(WebCase):
         _, out = self.call("GET", "/api/channel?key=id:a1")
         repeats = [s["url_repeat"] for s in out["feed_streams"] if "|User-Agent=" in s["url"]]
         self.assertEqual(repeats, [False, True])
+
+
+class XtreamSourceTests(WebCase):
+    """The source API's rules for a provider login, with the kind switched on."""
+
+    LOGIN = {"url": "http://tv.example:8080/", "username": "me", "password": "S3cret/pw"}
+
+    def setUp(self):
+        self.cookie = self.login()
+        patch = mock.patch.object(rules, "XTREAM_ENABLED", True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self.reset)
+        self.replies = []
+
+    def reset(self):
+        with self.env.db.conn() as c:
+            c.execute("DELETE FROM sources")
+        self.env.engine._pending_refresh.clear()
+        self.env.engine._pending_epg_at = None
+
+    def call(self, method, path, body=None):
+        resp, data = self.request(method, path, body, H, self.cookie)
+        self.replies.append(data)
+        return resp.status, json.loads(data)
+
+    def add(self, **fields) -> int:
+        body = {"kind": "xtream", "name": "Provider", **self.LOGIN, **fields}
+        status, out = self.call("POST", "/api/sources", body)
+        self.assertEqual(status, 201, out)
+        self.env.engine._pending_refresh.clear()
+        return out["id"]
+
+    def row(self, sid: int):
+        return self.env.db.one("SELECT * FROM sources WHERE id = ?", (sid,))
+
+    def edit(self, sid: int, **fields) -> list[int]:
+        """Saves the fields and returns which sources that queued."""
+        self.env.engine._pending_refresh.clear()
+        status, out = self.call("PUT", f"/api/sources/{sid}", fields)
+        self.assertEqual(status, 200, out)
+        return self.env.engine.pending()["refresh"]
+
+    def test_refused_while_switched_off(self):
+        with mock.patch.object(rules, "XTREAM_ENABLED", False):
+            body = {"kind": "xtream", "name": "Provider", **self.LOGIN}
+            status, out = self.call("POST", "/api/sources", body)
+        self.assertEqual((status, out["error"]), (400, "Kind must be m3u or xmltv."))
+        self.assertEqual(self.env.db.one("SELECT count(*) FROM sources")[0], 0)
+
+    def test_login_is_stored_but_never_returned_or_logged(self):
+        sid = self.add()
+        row = self.row(sid)
+        self.assertEqual(
+            [row[c] for c in ("url", "username", "password", "provider_key", "use_guide")],
+            ["http://tv.example:8080", "me", "S3cret/pw", "tv.example:8080", 1],
+        )
+        self.call("PUT", f"/api/sources/{sid}", {"password": "S3cret\n"})  # refused
+        self.edit(sid, password="S3cret2", url="http://h/get.php?username=u&password=S3cret3")
+        shown = self.call("GET", "/api/sources")[1]["sources"][0]
+        self.assertEqual(
+            (shown["url"], shown["username"], shown["has_password"], shown["use_guide"]),
+            ("http://h", "u", True, True),
+        )
+        self.assertNotIn("password", shown)
+        for path in ("/api/overview", "/api/epg", "/api/settings", "/api/channels"):
+            self.assertEqual(self.call("GET", path)[0], 200)
+        self.assertNotIn(b"S3cret", b"".join(self.replies))
+        self.assertNotIn("S3cret", self.log_stream.getvalue())
+
+    def test_other_kinds_show_no_login(self):
+        self.call("POST", "/api/sources", {"kind": "m3u", "name": "A", "url": "https://p/a"})
+        shown = self.call("GET", "/api/sources")[1]["sources"][0]
+        self.assertEqual(
+            (shown["username"], shown["has_password"], shown["use_guide"]), (None, False, False)
+        )
+
+    def test_an_empty_password_keeps_the_old_one(self):
+        sid = self.add()
+        self.assertEqual(self.edit(sid, name="N", **{**self.LOGIN, "password": ""}), [])
+        row = self.row(sid)
+        self.assertEqual((row["name"], row["password"]), ("N", "S3cret/pw"))
+        self.assertEqual(self.edit(sid, password=""), [])
+        self.assertEqual(self.row(sid)["password"], "S3cret/pw")
+
+    def test_a_new_login_or_address_is_fetched_again_under_the_same_key(self):
+        sid = self.add()
+        for change in (
+            {"username": "other"},
+            {"password": "new"},
+            {"url": "https://moved.example"},
+            {"use_guide": False},
+            {"use_guide": True},
+        ):
+            with self.subTest(change):
+                with self.env.db.conn() as c:
+                    c.execute("UPDATE sources SET guide_etag = 'e', guide_last_modified = 'm'")
+                before = self.row(sid)
+                self.env.engine._require_source(before)  # a refresh started now is current
+                self.assertEqual(self.edit(sid, **change), [sid])
+                after = self.row(sid)
+                self.assertEqual((after["guide_etag"], after["guide_last_modified"]), (None, None))
+                self.assertEqual(after["provider_key"], "tv.example:8080")
+                # A refresh that was running with the old values may store nothing now.
+                with self.assertRaises(engine_mod._SourceReplaced):
+                    self.env.engine._require_source(before)
+                self.assertFalse(self.env.engine._mark(before, last_error="old"))
+                self.assertIsNone(self.row(sid)["last_error"])
+                self.assertEqual(self.edit(sid, **change), [])  # saved again: nothing new
+
+    def test_switching_the_guide_off_removes_only_its_own_data(self):
+        engine = self.env.engine
+        sid, other = self.add(), self.add(name="Other")
+        for s in (sid, other):
+            engine.raw_path(s).write_bytes(b"x")
+            engine.fragment_path(s).write_bytes(b"x")
+            with self.env.db.conn() as c:
+                c.execute("INSERT INTO epg_channels VALUES (?, 'A', 'a', 'A', 1, 1, 2)", (s,))
+                c.execute("INSERT INTO epg_schedule VALUES (?, 'a', 1, 2, 'T')", (s,))
+                c.execute(
+                    "INSERT INTO streams VALUES (?, 0, 'k', 'T', 'u', '-1', '{}', '[]')", (s,)
+                )
+                c.execute(
+                    "UPDATE sources SET item_count = 1, last_success = 5, fragment_key = 'f',"
+                    " guide_item_count = 9, guide_last_success = 5, guide_last_error = 'e'"
+                    " WHERE id = ?",
+                    (s,),
+                )
+        kept = tuple(self.row(other))
+        self.edit(sid, use_guide=False)
+        for s, left in ((sid, 0), (other, 1)):
+            for table in ("epg_channels", "epg_schedule"):
+                sql = f"SELECT count(*) FROM {table} WHERE source_id = ?"
+                self.assertEqual(self.env.db.one(sql, (s,))[0], left)
+            self.assertEqual(engine.raw_path(s).exists(), bool(left))
+            self.assertEqual(engine.fragment_path(s).exists(), bool(left))
+        self.assertEqual(tuple(self.row(other)), kept)
+        row = self.row(sid)
+        self.assertEqual(
+            [row[c] for c in ("guide_item_count", "guide_last_success", "guide_last_error")],
+            [0, None, None],
+        )
+        # The channel list is not the guide's business.
+        self.assertEqual((row["item_count"], row["last_success"]), (1, 5))
+        self.assertEqual(self.env.db.one("SELECT count(*) FROM streams")[0], 2)
+
+    def test_the_kind_of_a_source_cannot_change(self):
+        sid = self.add()
+        self.assertEqual(self.call("PUT", f"/api/sources/{sid}", {"kind": "m3u"})[0], 400)
+        self.assertEqual(self.call("PUT", f"/api/sources/{sid}", {"kind": None})[0], 400)
+        out = self.call("POST", "/api/sources", {"kind": "m3u", "name": "A", "url": "https://p/a"})
+        body = {"kind": "xtream", **self.LOGIN}
+        self.assertEqual(self.call("PUT", f"/api/sources/{out[1]['id']}", body)[0], 400)
 
 
 class PublicUrlConfigTests(unittest.TestCase):

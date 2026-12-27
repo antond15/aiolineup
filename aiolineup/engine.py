@@ -612,13 +612,19 @@ class Engine:
 
     # ============================================================ refresh: M3U
 
+    @staticmethod
+    def _origin(src) -> tuple[str, tuple]:
+        """Matches the source only while it is fetched the way `src` was: a new address, login
+        or guide switch makes the result of a refresh that was already running worthless."""
+        columns = ("id", "created_at", "url", "username", "password", "use_guide")
+        return " AND ".join(f"{c} IS ?" for c in columns), tuple(src[c] for c in columns)
+
     def _mark(self, src, *, check_url: bool = True, **fields) -> bool:
         cols = ", ".join(f"{k} = ?" for k in fields)
-        where = "id = ? AND created_at = ?"
-        identity = (src["id"], src["created_at"])
         if check_url:
-            where += " AND url = ?"
-            identity += (src["url"],)
+            where, identity = self._origin(src)
+        else:
+            where, identity = "id = ? AND created_at = ?", (src["id"], src["created_at"])
         with self.db.conn() as c:
             return bool(
                 c.execute(
@@ -628,10 +634,8 @@ class Engine:
 
     def _require_source(self, src) -> None:
         # Called inside the write transaction, before replacing any cached rows.
-        if not self.db.one(
-            "SELECT 1 FROM sources WHERE id = ? AND created_at = ? AND url = ?",
-            (src["id"], src["created_at"], src["url"]),
-        ):
+        where, identity = self._origin(src)
+        if not self.db.one(f"SELECT 1 FROM sources WHERE {where}", identity):
             raise _SourceReplaced
 
     def m3u_download_path(self, source_id: int) -> Path:

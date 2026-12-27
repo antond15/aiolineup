@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from aiolineup import __version__, backup
+from aiolineup import __version__, backup, rules
 from aiolineup.web import serve
 from tests.helpers import PLAYLIST_A, PLAYLIST_B, TempEnv, guide, write_gz
 from tests.test_engine import FakeUpstream, xt
@@ -17,7 +17,8 @@ GUIDE_URL = "https://g/3.xml.gz"
 
 # Tables and kv keys that hold the admin's work, compared after a round trip.
 USER_TABLES = {
-    "sources": "id, kind, name, url, enabled, priority, created_at",
+    "sources": "id, kind, name, url, enabled, priority, created_at, username, password,"
+    " provider_key, use_guide",
     "selections": "channel_key, name, added_at, number",
     "category_overrides": "channel_key, position, category",
     "channel_edits": "channel_key, name, logo",
@@ -171,7 +172,7 @@ class ExportTests(BackupCase):
         )
         doc = json.loads(data)
         self.assertEqual(doc["format"], "aiolineup-backup")
-        self.assertEqual(doc["version"], 1)
+        self.assertEqual(doc["version"], 2)
         self.assertEqual(doc["app_version"], __version__)
         self.assertRegex(doc["exported_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         self.assertEqual(
@@ -318,7 +319,7 @@ class RefusalTests(BackupCase):
         return json.dumps(doc).encode()
 
     def test_newer_version(self):
-        self.refused(self.mutated(lambda d: d.update(version=2)), 400, "made by a newer AIOLineup")
+        self.refused(self.mutated(lambda d: d.update(version=3)), 400, "made by a newer AIOLineup")
 
     def test_other_format_version_and_unknown_keys(self):
         self.refused(self.mutated(lambda d: d.update(format="other")), 400, "not an AIOLineup")
@@ -490,6 +491,119 @@ class ApplyEdgeTests(BackupCase):
             resp, body = self.call("GET", "/api/backup")
         self.assertEqual(resp.status, 413)
         self.assertIn("so it was not downloaded", json.loads(body)["error"])
+
+
+XTREAM = {
+    "id": 7,
+    "kind": "xtream",
+    "name": "Provider",
+    "url": "http://tv.example:8080/x",
+    "enabled": True,
+    "priority": 5,
+    "created_at": 1.5,
+    "username": "me",
+    "password": "p@ss/wörd ",
+    "provider_key": "old.example",  # kept from before the address was edited
+    "use_guide": False,
+}
+
+
+class XtreamTests(BackupCase):
+    """The login and provider key of an xtream source, with the kind switched on."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(rules, "XTREAM_ENABLED", True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def document(self, **changes) -> dict:
+        doc = json.loads(self.export())
+        doc["sources"].append({**XTREAM, **changes})
+        return doc
+
+    def test_login_and_provider_key_round_trip(self):
+        doc = self.document()
+        # A guide mapping to the source stays although its guide is switched off.
+        doc["epg_mappings"][0].update(epg_id="X.cz", source_id=7)
+        resp, body = self.import_(json.dumps(doc).encode())
+        self.assertEqual(resp.status, 200, body)
+        self.assertNotIn(b"p@ss", body)
+        again = json.loads(self.export())
+        self.assertEqual(again["sources"], doc["sources"])
+        self.assertEqual(again["epg_mappings"], doc["epg_mappings"])
+
+    def test_bad_logins_are_refused_without_naming_them(self):
+        cases = {
+            "password": [None, "", "a\nb", 5, "x" * 256],
+            "username": [None, "", " me", "a\tb"],
+            "provider_key": [None, "", "Old.example", "h/", "h?x=1", "h/get.php", "a b", "u:p@h"],
+            "url": ["http://h/", "http://H", "http://h/get.php?username=a&password=SECRET"],
+            "use_guide": [None, 1],
+        }
+        for field, values in cases.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    data = json.dumps(self.document(**{field: value})).encode()
+                    self.refused(data, 400, "sources[4]")
+                    body = self.import_(data)[1].decode()
+                    self.assertNotIn("SECRET", body)
+                    self.assertNotIn("p@ss", body)
+
+    def test_other_kinds_hold_no_login(self):
+        for field, value in (
+            ("username", "me"),
+            ("password", "x"),
+            ("provider_key", "h"),
+            ("use_guide", True),
+        ):
+            doc = json.loads(self.export())
+            doc["sources"][0][field] = value
+            with self.subTest(field):
+                self.refused(json.dumps(doc).encode(), 400, "sources[0]")
+
+    def test_xtream_is_refused_while_it_is_switched_off(self):
+        with mock.patch.object(rules, "XTREAM_ENABLED", False):
+            self.refused(json.dumps(self.document()).encode(), 400, "sources[4].kind")
+
+
+class Version1Tests(BackupCase):
+    def version_1(self) -> dict:
+        doc = json.loads(self.export())
+        doc["version"] = 1
+        for row in doc["sources"]:
+            for field in ("username", "password", "provider_key", "use_guide"):
+                del row[field]
+        return doc
+
+    def test_a_version_1_file_still_imports(self):
+        before = user_data(self.env)
+        doc = self.version_1()
+        self.assertEqual(
+            sorted(doc["sources"][0]),
+            ["created_at", "enabled", "id", "kind", "name", "priority", "url"],
+        )
+        resp, body = self.import_(json.dumps(doc).encode())
+        self.assertEqual(resp.status, 200, body)
+        self.assertEqual(user_data(self.env), before)
+        for row in self.env.db.query(
+            "SELECT username, password, provider_key, use_guide FROM sources"
+        ):
+            self.assertEqual(tuple(row), (None, None, None, 0))
+
+    def test_versions_do_not_mix(self):
+        doc = self.version_1()
+        doc["sources"][0]["password"] = "x"
+        self.refused(json.dumps(doc).encode(), 400, "unknown field password")
+        doc = self.version_1()
+        doc["version"] = 2
+        self.refused(json.dumps(doc).encode(), 400, "missing field")
+
+    def test_a_version_1_file_cannot_bring_an_xtream_source(self):
+        doc = self.version_1()
+        doc["sources"][0]["kind"] = "xtream"
+        with mock.patch.object(rules, "XTREAM_ENABLED", True):
+            self.refused(json.dumps(doc).encode(), 400, "sources[0]")
 
 
 class WorkerLockTests(unittest.TestCase):

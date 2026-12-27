@@ -1,0 +1,142 @@
+import unittest
+from unittest import mock
+
+from aiolineup import rules
+
+BASE = {"kind": "xtream", "name": "P", "url": "http://h:8080", "username": "u", "password": "p"}
+
+
+class SwitchTests(unittest.TestCase):
+    def test_the_app_as_shipped_refuses_an_xtream_source(self):
+        self.assertFalse(rules.XTREAM_ENABLED)
+        with self.assertRaisesRegex(ValueError, "Kind must be m3u or xmltv."):
+            rules.source_fields(BASE, False)
+
+
+class XtreamAddressTests(unittest.TestCase):
+    def test_pasted_addresses(self):
+        cases = {
+            "http://H.example:8080": ("http://h.example:8080", {}),
+            " https://h/ ": ("https://h", {}),
+            "http://h/a/B/": ("http://h/a/B", {}),
+            "http://[2001:DB8::1]:80/x": ("http://[2001:db8::1]:80/x", {}),
+            "http://h/player_api.php": ("http://h", {}),
+            "http://h/player_api.php?": ("http://h", {}),
+            "http://h/xmltv.php?username=&password=": ("http://h", {}),
+            "http://h/x/get.php?username=me&password=a%2Bb%26c&type=m3u_plus&output=ts": (
+                "http://h/x",
+                {"username": "me", "password": "a+b&c"},
+            ),
+            "http://h/PLAYER_API.php?username=u&password=p&action=get_live_streams": (
+                "http://h",
+                {"username": "u", "password": "p"},
+            ),
+        }
+        for url, expected in cases.items():
+            with self.subTest(url):
+                self.assertEqual(rules.xtream_address(url), expected)
+
+    def test_refused_addresses_never_name_the_secret(self):
+        for url in (
+            "http://h/?password=SECRET",
+            "http://h?",
+            "http://h/live.php?username=u&password=SECRET",
+            "http://h/get.php?username=u&password=SECRET&token=SECRET",
+            "http://h/get.php?username=u&password=SECRET&password=SECRET",
+            "http://h/get.php?username=u&password=SEC#RET",
+            "http://h/get.php?username=u&password=SECRET%ff",
+            "http://h/#SECRET",
+            "http://u:SECRET@h/",
+            "ftp://h/SECRET",
+        ):
+            with self.subTest(url), self.assertRaises(ValueError) as cm:
+                rules.xtream_address(url)
+            self.assertNotIn("SEC", str(cm.exception))
+
+    def test_provider_key(self):
+        for url, key in {
+            "http://h": "h",
+            "http://h:80": "h",
+            "https://h:443/x": "h/x",
+            "http://h:443": "h:443",
+            "https://h:80": "h:80",
+            "http://h:8080/a/B": "h:8080/a/B",
+            "http://[::1]:81": "[::1]:81",
+        }.items():
+            with self.subTest(url):
+                self.assertEqual(rules.provider_key(rules.xtream_address(url)[0]), key)
+                self.assertTrue(rules.valid_provider_key(key))
+
+
+class XtreamFieldsTests(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch.object(rules, "XTREAM_ENABLED", True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def edit(self, **data) -> dict:
+        return rules.source_fields(data, True, "xtream")
+
+    def test_new_source(self):
+        self.assertEqual(
+            rules.source_fields({**BASE, "username": " u ", "password": " p "}, False),
+            {
+                "name": "P",
+                "url": "http://h:8080",
+                "kind": "xtream",
+                "username": "u",
+                "password": " p ",  # a password is kept exactly
+                "use_guide": 1,
+                "provider_key": "h:8080",
+            },
+        )
+        pasted = "http://h/get.php?username=u2&password=p2&type=m3u"
+        fields = rules.source_fields({"kind": "xtream", "name": "P", "url": pasted}, False)
+        self.assertEqual(
+            (fields["url"], fields["username"], fields["password"]), ("http://h", "u2", "p2")
+        )
+
+    def test_new_source_needs_a_whole_login(self):
+        for change in (
+            {"username": ""},
+            {"username": " "},
+            {"username": None},
+            {"password": ""},
+            {"password": None},
+            {"password": 0},
+            {"password": "SEC\x00RET"},
+            {"password": "SECRET\ud800"},
+            {"password": "SECRET" * 50},
+            {"use_guide": 1},
+            {"use_guide": None},
+        ):
+            with self.subTest(change=ascii(change)), self.assertRaises(ValueError) as cm:
+                rules.source_fields({**BASE, **change}, False)
+            self.assertNotIn("SEC", str(cm.exception))
+
+    def test_edit_keeps_what_is_left_out(self):
+        self.assertEqual(self.edit(name="N"), {"name": "N"})
+        self.assertEqual(self.edit(password=""), {})
+        self.assertEqual(self.edit(password=None), {})
+        self.assertEqual(self.edit(password="new"), {"password": "new"})
+        self.assertEqual(self.edit(use_guide=False), {"use_guide": 0})
+        self.assertEqual(self.edit(url="http://new"), {"url": "http://new"})  # no provider_key
+        with self.assertRaises(ValueError):
+            self.edit(username="")
+
+    def test_a_pasted_login_wins_over_the_fields(self):
+        url = "http://h/get.php?username=new&password=newp"
+        self.assertEqual(
+            self.edit(url=url, username="old", password=""),
+            {"url": "http://h", "username": "new", "password": "newp"},
+        )
+
+    def test_other_kinds_take_no_login_and_keep_their_address(self):
+        url = "http://h/get.php?username=u&password=p"
+        data = {"kind": "m3u", "name": "N", "url": url, "username": "x", "password": "y"}
+        self.assertEqual(rules.source_fields(data, False), {"name": "N", "url": url, "kind": "m3u"})
+        self.assertEqual(rules.source_fields({"password": "y"}, True, "m3u"), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

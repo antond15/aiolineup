@@ -825,8 +825,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_sources(self):
         rows = self.app.db.query(
+            # Never the password: only whether there is one.
             "SELECT id, kind, name, url, enabled, priority, last_attempt, last_success, last_error,"
-            " item_count, size_bytes FROM sources ORDER BY kind, priority, id"
+            " item_count, size_bytes, username, password IS NOT NULL AS has_password, use_guide"
+            " FROM sources ORDER BY kind, priority, id"
         )
         pending = set(self.app.engine.pending()["refresh"])
         # Selected channels each enabled source feeds: a playlist that has a stream for
@@ -846,6 +848,8 @@ class Handler(BaseHTTPRequestHandler):
         out = []
         for r in rows:
             d = dict(r)
+            d["has_password"] = bool(r["has_password"])
+            d["use_guide"] = bool(r["use_guide"])
             d["pending"] = r["id"] in pending
             d["channels_used"] = used.get(r["id"], 0) if r["enabled"] else None
             out.append(d)
@@ -861,40 +865,51 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_source_create(self):
         fields = self._rule(rules.source_fields, self.read_json(), False)
-        fields.setdefault("priority", 100)
+        fields["created_at"] = time.time()
         with self.app.db.conn() as c:
             cur = c.execute(
-                "INSERT INTO sources (kind, name, url, enabled, priority, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    fields["kind"],
-                    fields["name"],
-                    fields["url"],
-                    fields.get("enabled", 1),
-                    fields["priority"],
-                    time.time(),
-                ),
+                f"INSERT INTO sources ({', '.join(fields)}) VALUES ({', '.join('?' * len(fields))})",
+                tuple(fields.values()),
             )
         self.app.engine.request_refresh([cur.lastrowid])
         self.send_json({"id": cur.lastrowid}, 201)
 
     def api_source_update(self, sid: int):
-        src = self.app.db.one("SELECT * FROM sources WHERE id = ?", (sid,))
-        if not src:
-            raise HTTPError(404, "Source not found.")
-        fields = self._rule(rules.source_fields, self.read_json(), True)
-        if fields.pop("kind", src["kind"]) != src["kind"]:
-            raise HTTPError(400, "A source's kind cannot be changed; add a new source instead.")
-        if not fields:
-            return self.send_json({"ok": True})
-        url_changed = "url" in fields and fields["url"] != src["url"]
-        if url_changed:
-            fields.update(etag=None, last_modified=None)
-        cols = ", ".join(f"{k} = ?" for k in fields)
-        with self.app.db.conn() as c:
-            c.execute(f"UPDATE sources SET {cols} WHERE id = ?", (*fields.values(), sid))
+        data = self.read_json()
         engine = self.app.engine
+        # Read and write in one transaction: what changed decides what is thrown away.
+        with self.app.db.conn() as c:
+            src = c.execute("SELECT * FROM sources WHERE id = ?", (sid,)).fetchone()
+            if not src:
+                raise HTTPError(404, "Source not found.")
+            if data.get("kind", src["kind"]) != src["kind"]:
+                raise HTTPError(400, "A source's kind cannot be changed; add a new source instead.")
+            fields = self._rule(rules.source_fields, data, True, src["kind"])
+            # Any of these makes a running refresh of the source stale (Engine._origin).
+            origin = ("url", "username", "password", "use_guide")
+            origin_changed = any(k in fields and fields[k] != src[k] for k in origin)
+            guide_off = src["use_guide"] and fields.get("use_guide") == 0
+            if origin_changed:
+                fields |= dict.fromkeys(
+                    ("etag", "last_modified", "guide_etag", "guide_last_modified")
+                )
+            if guide_off:
+                c.execute("DELETE FROM epg_channels WHERE source_id = ?", (sid,))
+                c.execute("DELETE FROM epg_schedule WHERE source_id = ?", (sid,))
+                fields |= dict.fromkeys(
+                    ("fragment_key", "guide_last_attempt", "guide_last_success", "guide_last_error")
+                )
+                fields |= {"guide_item_count": 0, "guide_size_bytes": 0}
+            if fields:
+                cols = ", ".join(f"{k} = ?" for k in fields)
+                c.execute(f"UPDATE sources SET {cols} WHERE id = ?", (*fields.values(), sid))
+        if not fields:  # answered here, not above: the write lock must not wait for a client
+            return self.send_json({"ok": True})
+        if guide_off:
+            engine.raw_path(sid).unlink(missing_ok=True)
+            engine.fragment_path(sid).unlink(missing_ok=True)
         engine.invalidate_catalog()
-        if url_changed or fields.get("enabled") == 1:
+        if origin_changed or fields.get("enabled") == 1:
             engine.request_refresh([sid])
         engine.request_playlist()
         engine.request_epg()

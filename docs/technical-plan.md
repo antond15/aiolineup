@@ -53,6 +53,17 @@ re-scanned from its cached copy once its schedule is 12 hours old. Channel ident
 stream is a duplicate only when URL and directives match (`#EXTGRP` is a category, not a
 directive, and is ignored).
 
+Xtream sources (schema 8, not yet available: `rules.XTREAM_ENABLED` is off, so the source API and
+the backup import refuse the kind until the worker can refresh one). `sources.url` is the
+provider's base address without the login; `username` and `password` are columns of their own, and
+the API returns the name and `has_password`, never the password. A pasted `player_api.php`,
+`get.php` or `xmltv.php` address is cut to its base and its login moved to those columns; any other
+query is refused. `provider_key` (host, port unless default, base path) is set when the source is
+added and kept on edits, so a new login or address keeps the admin's channels. An edit of the
+address, login or guide switch makes a refresh that is already running store nothing
+(`Engine._origin`) and queues a new one. The provider's guide has status columns of its own
+(`guide_*`), and switching it off deletes its cached files and rows.
+
 Output `group-title`: the playlist feed carries up to 8 categories per channel as
 `group-title="A;B;C"`, the same on every stream of it; AIOStreams turns each `;`-separated part
 into a group row and keeps the first 8. The shown list is the admin's own list (schema 7:
@@ -143,9 +154,11 @@ Sources, Settings), no build step. Details live in `DESIGN.md`.
 
 Manual only. Settings → Backup exports the admin's own data (sources with their ids, selections
 with `added_at` and `number`, own categories, names and logos, stream prefs, guide mappings,
-settings) as JSON with its own format version (`aiolineup-backup`, version 1; a newer version,
-another format or an unknown key is refused). Not a SQLite copy, and never the cache, stats,
-feed token, password or session secret. Source URLs are exported exactly.
+settings) as JSON with its own format version (`aiolineup-backup`, version 2, which added the
+Xtream columns of `sources`; version 1 still imports; a newer version, another format or an
+unknown key is refused). Not a SQLite copy, and never the cache, stats,
+feed token, password or session secret. Source URLs and Xtream logins
+are exported exactly.
 
 - `aiolineup/backup.py`: `export` (one read transaction, rows streamed to an anonymous temp
   file, sent with `Content-Length`), `check` (every row validated with the rules the API uses,

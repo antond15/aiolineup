@@ -69,12 +69,15 @@ Settings → Backup keeps the admin's own work as one JSON file (manual backups 
   feeds are rebuilt. It is refused with "A refresh is running" while the worker has a job; try
   again when it finishes. The file may be up to 12 MiB (a real one is tens of KiB). An export over
   that is refused with a message instead of downloaded, because no import would take it.
-- **What the file holds:** sources (id, kind, name, URL, enabled, priority, created time),
+- **What the file holds:** sources (id, kind, name, URL, enabled, priority, created time, and the
+  Xtream login, provider key and guide switch),
   selected channels (with their numbers and the time they were added), own categories, names
   and logos, saved stream order and on/off (these name stream URLs), guide mappings and
   settings. It holds no cache, stats, feed token, admin password or session secret.
 - **Logins in source URLs.** Source URLs are exported exactly, so a login or key in a source's
   query string is in the file. Keep the file private, like the feed URLs.
+- **Versions.** The file has format version 2. A version 1 file still imports; an older AIOLineup
+  refuses a version 2 file.
 - **Keep the feed URLs.** The feed token is not in the file. Set `FEED_TOKEN` (with the Compose
   file, `SERVICE_HEX_64_FEEDTOKEN`) to the old value before the first start of a new deployment, or the
   feed URLs change and must be entered again in AIOStreams. The channel ids AIOStreams sees
