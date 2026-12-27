@@ -18,17 +18,18 @@ concurrency:
 # Jobs run in parallel. Within a job, later steps run even when an earlier check fails, so one
 # push reports every failure. Commands follow the README's Development commands (standard library
 # only: nothing to install or audit; Ruff runs through uvx, pinned, and is not shipped). Keep the
-# level selection on jobs, not steps, so that a skipped job stays visible.
+# level selection on jobs, not steps, so that a skipped job stays visible. Actions are pinned to a
+# commit, with its version in the comment; update both together.
 jobs:
   static:
     name: Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.13"
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: python3 -m compileall -q aiolineup tests scripts
       - if: ${{ !cancelled() }}
         run: uvx ruff@0.17.6 format --check .
@@ -39,8 +40,8 @@ jobs:
     name: Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.13"
       - run: python3 -m unittest discover -s tests -t .
@@ -50,5 +51,5 @@ jobs:
     if: startsWith(github.ref_name, 'ci/full/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker build -t aiolineup .
