@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import threading
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -791,6 +792,78 @@ class V7MigrationTests(unittest.TestCase):
             raw.execute("COMMIT")
             raw.close()
             self.assert_untouched_v7(path, before, schema)
+
+    def test_two_starts_at_once_upgrade_only_once(self):
+        """The version is read again under the write lock: a second start that saw v7 before
+        the first one finished must not rebuild the table and drop the new columns' values."""
+        real = _Conn.__enter__
+        started = []
+
+        def enter(conn):
+            if not started:  # the late start waits for the lock while this one upgrades
+                started.append(True)
+                first = Database(path)
+                with first.conn() as c:
+                    c.execute("UPDATE sources SET username = 'u', use_guide = 1 WHERE id = 9")
+                    c.execute("UPDATE selections SET number = 99 WHERE channel_key = 'id:gone'")
+                first.close()
+            return real(conn)
+
+        for make in (_v7_file, lambda tmp: _old_file(tmp, 5)):
+            started.clear()
+            with tempfile.TemporaryDirectory() as tmp:
+                path = make(tmp)
+                with mock.patch.object(_Conn, "__enter__", enter):
+                    late = Database(path)
+                try:
+                    self.assertTrue(started)
+                    row = late.one("SELECT username, use_guide FROM sources WHERE id = 9")
+                    self.assertEqual(tuple(row), ("u", 1))
+                    sql = "SELECT number FROM selections WHERE channel_key = 'id:gone'"
+                    self.assertEqual(late.one(sql)[0], 99)
+                    self.assertEqual(late.one("PRAGMA foreign_keys")[0], 1)
+                finally:
+                    late.close()
+
+    def test_a_copy_that_loses_a_source_is_rolled_back(self):
+        real = Database._migrate
+
+        class Lossy(_FailAt):
+            def execute(self, sql, *args):
+                if sql.startswith("INSERT INTO sources_v8"):
+                    sql += " WHERE id != 9"
+                return self._conn.execute(sql, *args)
+
+        def lossy(c, version):
+            real(Lossy(c, 0), version)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _v7_file(tmp)
+            before, schema = self.before(path)
+            with (
+                mock.patch.object(Database, "_migrate", staticmethod(lossy)),
+                self.assertRaises(sqlite3.IntegrityError),
+            ):
+                Database(path)
+            self.assert_untouched_v7(path, before, schema)
+
+    def test_many_orphaned_rows_do_not_fill_the_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _v7_file(tmp)
+            raw = sqlite3.connect(path)  # foreign keys off, like the sqlite3 shell
+            raw.executemany(
+                "INSERT INTO epg_schedule VALUES (77, 'x', ?, 0, 't')",
+                ((i,) for i in range(50_000)),
+            )
+            raw.commit()
+            raw.close()
+            tracemalloc.start()
+            try:
+                Database(path).close()
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            self.assertLess(peak, 1_000_000)
 
     def test_a_row_that_was_already_orphaned_does_not_stop_the_upgrade(self):
         """The sqlite3 shell deletes sources without cascading; the app must still start."""

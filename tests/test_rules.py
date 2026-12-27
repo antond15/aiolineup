@@ -23,6 +23,8 @@ class XtreamAddressTests(unittest.TestCase):
             "http://h/player_api.php": ("http://h", {}),
             "http://h/player_api.php?": ("http://h", {}),
             "http://h/xmltv.php?username=&password=": ("http://h", {}),
+            "http://h/get.php/player_api.php?username=u": ("http://h", {"username": "u"}),
+            "http://h/live": ("http://h/live", {}),
             "http://h/x/get.php?username=me&password=a%2Bb%26c&type=m3u_plus&output=ts": (
                 "http://h/x",
                 {"username": "me", "password": "a+b&c"},
@@ -47,11 +49,21 @@ class XtreamAddressTests(unittest.TestCase):
             "http://h/get.php?username=u&password=SECRET%ff",
             "http://h/#SECRET",
             "http://u:SECRET@h/",
+            "http://u:SECRET\uff20h/",  # a full-width @
+            "http://[a:SECRET]/",
+            "http://h/live/u/SECRET/12.m3u8",
+            "http://h/x/Live/u/SECRET",
+            "http://h/u/SECRET/12",
+            "http://h/u/SECRET/12.ts",
+            "http://h/playlist/u/SECRET/m3u_plus",
+            "http://h/SECRET\x7f",
+            "http://h/SECRET\ufffe",
             "ftp://h/SECRET",
         ):
-            with self.subTest(url), self.assertRaises(ValueError) as cm:
-                rules.xtream_address(url)
-            self.assertNotIn("SEC", str(cm.exception))
+            with self.subTest(ascii(url)):
+                with self.assertRaises(ValueError) as cm:
+                    rules.xtream_address(url)
+                self.assertNotIn("SEC", str(cm.exception))
 
     def test_provider_key(self):
         for url, key in {
@@ -66,6 +78,18 @@ class XtreamAddressTests(unittest.TestCase):
             with self.subTest(url):
                 self.assertEqual(rules.provider_key(rules.xtream_address(url)[0]), key)
                 self.assertTrue(rules.valid_provider_key(key))
+
+    def test_whatever_is_stored_is_accepted_again(self):
+        """A backup is checked with the same rules, so a stored value must pass unchanged."""
+        for url in (
+            "http://h/" + "a" * 2039,  # 2048 characters, the longest address
+            "http://h/get.php/get.php/player_api.php?username=u&password=p",
+            "http://h//get.php//",
+        ):
+            with self.subTest(url[:60]):
+                base, _ = rules.xtream_address(url)
+                self.assertEqual(rules.xtream_address(base), (base, {}))
+                self.assertTrue(rules.valid_provider_key(rules.provider_key(base)))
 
 
 class XtreamFieldsTests(unittest.TestCase):

@@ -906,8 +906,11 @@ class Handler(BaseHTTPRequestHandler):
         if not fields:  # answered here, not above: the write lock must not wait for a client
             return self.send_json({"ok": True})
         if guide_off:
-            engine.raw_path(sid).unlink(missing_ok=True)
-            engine.fragment_path(sid).unlink(missing_ok=True)
+            for path in (engine.raw_path(sid), engine.fragment_path(sid)):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:  # the worker tries again after the refresh queued below
+                    log.warning("could not remove a guide file: %s", exc)
         engine.invalidate_catalog()
         if origin_changed or fields.get("enabled") == 1:
             engine.request_refresh([sid])

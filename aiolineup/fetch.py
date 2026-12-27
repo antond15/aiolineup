@@ -56,7 +56,10 @@ def validate_url(url: str) -> str:
     url = (url or "").strip()
     if len(url) > 2048:
         raise ValueError("URL is too long.")
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # its message quotes the host part, which may hold a login
+        raise ValueError("URL is not valid.") from None
     if parts.scheme not in ("http", "https"):
         raise ValueError("Only http:// and https:// URLs are supported.")
     if not parts.hostname:

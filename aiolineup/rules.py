@@ -22,6 +22,10 @@ XTREAM_ENABLED = False
 # Addresses providers hand out, and the query parameters they carry.
 _XTREAM_FILES = ("player_api.php", "get.php", "xmltv.php")
 _XTREAM_PARAMS = {"username", "password", "type", "output", "action"}
+# The path of a channel or playlist address, which holds the login: /live/U/P/ID.ts, /U/P/ID.
+_XTREAM_LOGIN_PATH_RE = re.compile(
+    r"/(live|movie|series|timeshift|playlist)/[^/]+/[^/]+|/[^/]+/[^/]+/\d+(\.\w+)?$", re.IGNORECASE
+)
 
 
 def _require_text(value: Any, what: str) -> str:
@@ -36,14 +40,18 @@ def xtream_address(url: str) -> tuple[str, dict[str, str]]:
     """The base address of an Xtream server and the login found in `url`. A pasted
     player_api.php, get.php or xmltv.php address is cut to its base; any other query is
     refused, since it could hold a secret that would be stored and shown with the address."""
-    parts = urlsplit(fetch.validate_url(url))
+    url = fetch.validate_url(url)
+    if UNSAFE_TEXT_RE.search(url):
+        raise ValueError("The server address contains a character feeds cannot carry.")
+    parts = urlsplit(url)
     path = parts.path.rstrip("/")
     login: dict[str, str] = {}
     if "#" in url:  # a raw # in a pasted password would cut the login short unnoticed
         raise ValueError("The server address cannot contain #. Type the login in its fields.")
-    folder, _, name = path.rpartition("/")
-    if name.lower() in _XTREAM_FILES:
-        path = folder.rstrip("/")
+    base = path
+    while base.rpartition("/")[2].lower() in _XTREAM_FILES:  # so a stored base is never cut again
+        base = base.rpartition("/")[0].rstrip("/")
+    if base != path:
         try:
             pairs = parse_qsl(parts.query, keep_blank_values=True, errors="strict")
         except ValueError:
@@ -60,7 +68,12 @@ def xtream_address(url: str) -> tuple[str, dict[str, str]]:
             "The server address cannot have a query. Enter the server address alone, and the"
             " login in its fields."
         )
-    return f"{parts.scheme}://{_host(parts)}{path}", login
+    if _XTREAM_LOGIN_PATH_RE.search(base):
+        raise ValueError(
+            "This looks like a channel or playlist address, which holds the login. Enter the"
+            " server address alone, and the login in its fields."
+        )
+    return f"{parts.scheme}://{_host(parts)}{base}", login
 
 
 def _host(parts, default_port: int | None = None) -> str:
@@ -79,11 +92,13 @@ def provider_key(base: str) -> str:
 
 def valid_provider_key(key: str) -> bool:
     """Is `key` what provider_key gives for some address?"""
-    try:
-        bases = [xtream_address(f"{scheme}://{key}")[0] for scheme in ("http", "https")]
-    except ValueError:
-        return False
-    return key in map(provider_key, bases)
+    for scheme in ("http", "https"):  # one at a time: the longest http address has no https twin
+        try:
+            if provider_key(xtream_address(f"{scheme}://{key}")[0]) == key:
+                return True
+        except ValueError:
+            pass
+    return False
 
 
 def _login_text(value: Any, what: str) -> str:

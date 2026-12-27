@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -186,8 +187,12 @@ class Database:
                 conn.execute("PRAGMA foreign_keys=OFF")
                 try:
                     with conn as c:  # one transaction: a failed upgrade leaves the file as it was
-                        self._migrate(c, version)
-                        c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                        # Read again under the write lock: another start may have finished the
+                        # upgrade meanwhile, and repeating it would undo what was saved since.
+                        version = c.execute("PRAGMA user_version").fetchone()[0]
+                        if version < SCHEMA_VERSION:
+                            self._migrate(c, version)
+                            c.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 finally:
                     conn.execute("PRAGMA foreign_keys=ON")
             except BaseException:
@@ -329,7 +334,7 @@ def _rebuild_sources(c) -> None:
     Four tables reference sources, so this runs only with foreign keys off."""
     if c.execute("PRAGMA foreign_keys").fetchone()[0]:
         raise RuntimeError("sources cannot be rebuilt while foreign keys are on")
-    orphans = set(map(tuple, c.execute("PRAGMA foreign_key_check")))
+    orphans = _count_orphans(c)
     columns = (
         "id, kind, name, url, enabled, priority, created_at, last_attempt, last_success,"
         " last_error, etag, last_modified, item_count, size_bytes, fragment_key"
@@ -339,8 +344,13 @@ def _rebuild_sources(c) -> None:
     c.execute("DROP TABLE sources")
     c.execute("ALTER TABLE sources_v8 RENAME TO sources")
     # Rows orphaned before the upgrade stay as they were; a new one means the rebuild is wrong.
-    if set(map(tuple, c.execute("PRAGMA foreign_key_check"))) - orphans:
+    if _count_orphans(c) - orphans:
         raise sqlite3.IntegrityError("the upgrade would leave rows without their source")
+
+
+def _count_orphans(c) -> Counter:
+    """Rows whose parent is missing, per table. Counted, not kept: there can be a million."""
+    return Counter(row[0] for row in c.execute("PRAGMA foreign_key_check"))
 
 
 def _fold(value):

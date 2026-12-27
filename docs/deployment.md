@@ -74,8 +74,8 @@ Settings → Backup keeps the admin's own work as one JSON file (manual backups 
   selected channels (with their numbers and the time they were added), own categories, names
   and logos, saved stream order and on/off (these name stream URLs), guide mappings and
   settings. It holds no cache, stats, feed token, admin password or session secret.
-- **Logins in source URLs.** Source URLs are exported exactly, so a login or key in a source's
-  query string is in the file. Keep the file private, like the feed URLs.
+- **Logins of sources.** Source URLs are exported exactly, so a login or key in a source's query
+  string is in the file, and so are the username and password of an Xtream source. Keep the file private, like the feed URLs.
 - **Versions.** The file has format version 2. A version 1 file still imports; an older AIOLineup
   refuses a version 2 file.
 - **Keep the feed URLs.** The feed token is not in the file. Set `FEED_TOKEN` (with the Compose

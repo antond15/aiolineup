@@ -1,8 +1,8 @@
 """Backup of the admin's own work as one JSON file: export, check and apply.
 
 The file holds sources, selections, own categories, names and logos, stream choices, guide
-mappings and settings. It holds no cache, stats, feed token, password or session secret.
-Source URLs and Xtream logins are exported exactly, so the file is private.
+mappings and settings. It holds no cache, stats, feed token, admin password or
+session secret. Source URLs and Xtream logins are exported exactly, so the file is private.
 """
 
 from __future__ import annotations

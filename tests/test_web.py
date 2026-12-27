@@ -1343,6 +1343,32 @@ class XtreamSourceTests(WebCase):
         self.assertEqual((row["item_count"], row["last_success"]), (1, 5))
         self.assertEqual(self.env.db.one("SELECT count(*) FROM streams")[0], 2)
 
+    def test_guide_files_do_not_outlive_the_guide(self):
+        engine = self.env.engine
+        sid, on = self.add(), self.add(name="On")
+        files = [engine.raw_path(sid), engine.fragment_path(sid)]
+        kept = [engine.raw_path(on), engine.fragment_path(on), engine.m3u_download_path(sid)]
+        src = self.row(sid)
+        for p in files + kept:
+            p.write_bytes(b"x")
+            self.addCleanup(p.unlink, missing_ok=True)
+        # A file that cannot be removed now: the switch holds and the refresh is still queued.
+        with (
+            mock.patch.object(web.Path, "unlink", side_effect=PermissionError("denied")),
+            self.assertLogs("aiolineup.http", "WARNING"),
+        ):
+            self.assertEqual(self.edit(sid, use_guide=False), [sid])
+        self.assertTrue(files[0].exists())
+        engine._sweep_cache()  # the worker does this after every job
+        self.assertEqual([p.exists() for p in files + kept], [False, False, True, True, True])
+        # A refresh that puts its files in place just after the switch takes them away again.
+        for p in files:
+            p.write_bytes(b"x")
+        with self.assertRaises(engine_mod._SourceReplaced):
+            engine._check_guide_swap(src)
+        self.assertFalse(any(p.exists() for p in files))
+        engine._check_guide_swap(self.row(on))
+
     def test_the_kind_of_a_source_cannot_change(self):
         sid = self.add()
         self.assertEqual(self.call("PUT", f"/api/sources/{sid}", {"kind": "m3u"})[0], 400)

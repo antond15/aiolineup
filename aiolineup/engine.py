@@ -43,6 +43,8 @@ MAX_NUMBER = 9999  # highest channel number the admin can type
 MAX_CATEGORIES = 8  # AIOStreams keeps the first 8 group-title parts of a channel
 # Upstream attributes the playlist feed never passes on (any case): it writes its own.
 _REPLACED_ATTRS = ("tvg-id", "tvg-name", "group-title", "tvg-chno", "ch-number")
+# SQL: may this source have guide files in the cache?
+_HAS_GUIDE_FILES = "(kind != 'xtream' OR use_guide = 1)"
 _QUALITY_TAIL = re.compile(r"@(sd|hd|fhd|uhd|4k)$")
 
 
@@ -1001,11 +1003,12 @@ class Engine:
         return True
 
     def _check_guide_swap(self, src) -> None:
-        # Deletion removes the row first. If it overlapped the swap, we may have recreated
-        # its files after the delete handler removed them.
+        # Deletion and switching an xtream guide off change the row first. If one overlapped the
+        # swap, we may have recreated the files after the handler removed them.
         sid = src["id"]
         if not self.db.one(
-            "SELECT 1 FROM sources WHERE id = ? AND created_at = ?", (sid, src["created_at"])
+            f"SELECT 1 FROM sources WHERE id = ? AND created_at = ? AND {_HAS_GUIDE_FILES}",
+            (sid, src["created_at"]),
         ):
             for path in (self.raw_path(sid), self.fragment_path(sid)):
                 try:
@@ -1569,11 +1572,17 @@ class Engine:
                 log.exception("guide build failed")
 
     def _sweep_cache(self) -> None:
-        """Remove cache files of sources deleted while a job was running."""
-        ids = {r["id"] for r in self.db.query("SELECT id FROM sources")}
+        """Remove cache files of sources deleted, and of guides switched off, while a job was
+        running."""
+        ids = {
+            "m3u": {r["id"] for r in self.db.query("SELECT id FROM sources")},
+            "xmltv": {
+                r["id"] for r in self.db.query(f"SELECT id FROM sources WHERE {_HAS_GUIDE_FILES}")
+            },
+        }
         for p in self.cfg.cache_dir.iterdir():
-            m = re.match(r"(?:xmltv|m3u)-(\d+)\.", p.name)
-            if m and int(m.group(1)) not in ids:
+            m = re.match(r"(xmltv|m3u)-(\d+)\.", p.name)
+            if m and int(m.group(2)) not in ids[m.group(1)]:
                 p.unlink(missing_ok=True)
 
 
