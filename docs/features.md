@@ -24,6 +24,7 @@ The README gives the overview. This page lists the exact rules the service follo
   other guides by priority; other channels may use it too. A guide picked by hand wins.
 * The expiry date is on the source's row, and Overview warns in the last 7 days and afterwards.
 * A refused login or an empty channel list keeps the channels from the last good refresh.
+* A provider's channel list has no `ETag`, so every refresh downloads it again.
 
 ## Channel identity
 
@@ -103,9 +104,9 @@ The README gives the overview. This page lists the exact rules the service follo
 * **Manual mappings** cover everything else. A channel's panel on My channels searches the
   guides' channel lists by id or display name, ignoring accents. A mapped id is the only id tried.
 * **One guide per channel.** Guides are tried in this order: the one a manual mapping was picked
-  from, the guide of the channel's own Xtream provider, then the enabled guides by priority; within a guide, the full id comes first. The channel
-  takes its programmes from the first guide with at least one programme for it inside the output
-  window. Guides are never merged into overlapping schedules.
+  from, the guide of the channel's own Xtream provider, then the enabled guides by priority;
+  within a guide, the full id comes first. The channel takes its programmes from the first guide
+  with at least one programme for it inside the output window. Guides are never merged into overlapping schedules.
 * **Coverage report.** My channels (filter "Needs guide") marks a channel that still needs a guide as
   "Not found", "No current data", waiting for a rebuild, or with its number of suggested matches,
   and the channel's panel says what the guides list for it. It warns when a guide failed to

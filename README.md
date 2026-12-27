@@ -65,9 +65,9 @@ publishing the port to the network.
 
 Open http://localhost:8080 and sign in as `admin`. Then:
 
-1. **Sources:** add one or more M3U playlists or Xtream providers, and optionally XMLTV guides. A new install
-   starts with no sources (see [Finding sources](#finding-sources)).
-2. **Add channels:** search the playlists and select the channels you want.
+1. **Sources:** add one or more M3U playlists or Xtream providers, and optionally XMLTV guides.
+   A new install starts with no sources (see [Finding sources](#finding-sources)).
+2. **Add channels:** search their channels and select the ones you want.
 3. **My channels:** put them in order, check guide coverage (filter "Needs guide") and map any
    channel that was not matched automatically, in its panel.
 4. **Overview:** copy the feed URLs into your player.
