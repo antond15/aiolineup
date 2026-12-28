@@ -341,7 +341,7 @@ views.overview = async (main) => {
         ])),
       h("h2", { text: "Feed URLs" }),
       h("div", { class: "panel feeds" }, feedRow("Playlist (M3U)", d.feeds.playlist), feedRow("Guide (XMLTV)", d.feeds.epg), feedRow("Guide (XMLTV .gz)", d.feeds.epg_gz)),
-      h("p", { class: "note", text: "Keep these links private. The playlist can contain provider passwords." + (errors.length ? "" : ` ${next}.`) }),
+      h("p", { class: "note", text: "Keep all links private. The guide and playlist share one access token. The playlist can contain provider passwords." + (errors.length ? "" : ` ${next}.`) }),
     );
   }
 
@@ -716,8 +716,8 @@ views.sources = async (main, targetId) => {
     const checkAddress = () => { warning.hidden = !/^http:/i.test(url.value.trim()); };
     url.addEventListener("input", checkAddress);
     checkAddress();
-    const username = h("input", { name: "username", value: s?.username || "", maxlength: 255, autocomplete: "off" });
-    const password = h("input", { name: "password", type: "password", maxlength: 255, autocomplete: "off" });
+    const username = h("input", { value: s?.username || "", maxlength: 255, autocomplete: "off" });
+    const password = h("input", { type: "password", maxlength: 255, autocomplete: "new-password" });
     const guide = h("input", { type: "checkbox", checked: s ? !!s.use_guide : true });
     return {
       grid: h("div", { class: "formgrid provider" }, field("Username", username),
