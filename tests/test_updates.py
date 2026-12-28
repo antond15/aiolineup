@@ -88,10 +88,13 @@ class UpdateCheckTests(unittest.TestCase):
         engine = self.env.reopen()
         self.assertTrue(engine._update_check_due())
         with (
-            mock.patch.object(updates, "fetch_latest", side_effect=fetch.FetchError("down")),
-            self.assertLogs("aiolineup", "WARNING"),
+            mock.patch.object(
+                updates, "fetch_latest", side_effect=fetch.FetchError("synthetic-release-key")
+            ),
+            self.assertLogs("aiolineup", "DEBUG") as logs,
         ):
             engine.check_for_update()
+        self.assertEqual(logs.output, ["WARNING:aiolineup:update check failed: fetch"])
         self.assertEqual(engine.available_update(), "2.0.0")
         self.assertFalse(engine._update_check_due())
         self.assertFalse(self.env.reopen()._update_check_due())  # a restart does not ask again

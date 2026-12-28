@@ -12,6 +12,7 @@ import mimetypes
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -24,6 +25,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import __version__, backup, m3u, rules, updates, xmltv
 from .config import Config, _persistent_secret
 from .engine import IS_GUIDE, MAX_NUMBER, Busy, Engine, feed_warnings
+from .log_safety import failure_reason
 
 log = logging.getLogger("aiolineup.http")
 
@@ -49,7 +51,55 @@ LOGIN_WINDOW = 15 * 60
 LOGIN_MAX_FAILURES = 10
 BULK_LIMIT = 2000
 _FEED_RE = re.compile(r"^/feed/([^/]+)/(playlist\.m3u|epg\.xml|epg\.xml\.gz)$")
-_REDACT_RE = re.compile(r"/feed/[^/\s?]+", re.IGNORECASE)
+_SOURCE_ROUTE = re.compile(r"/sources/(\d+)(/refresh)?")
+_LOG_METHODS = {method: method for method in ("GET", "HEAD", "POST", "PUT", "DELETE")}
+_LOG_FEEDS = {name: f"/feed/***/{name}" for name in ("playlist.m3u", "epg.xml", "epg.xml.gz")}
+_LOG_ROUTES = {
+    f"/api/{name}": f"/api/{name}"
+    for name in (
+        "login",
+        "logout",
+        "about",
+        "overview",
+        "channels",
+        "channel",
+        "selection",
+        "channel/number",
+        "channel/streams",
+        "channel/edit",
+        "sources",
+        "refresh",
+        "epg",
+        "epg/search",
+        "epg/mapping",
+        "epg/rebuild",
+        "settings",
+        "backup",
+        "backup/import",
+    )
+}
+_LOG_ROUTES.update({"/health": "/health", "/": "/", "/index.html": "/"})
+_LOG_ROUTES.update(
+    dict.fromkeys(
+        ("/static/app.css", "/static/app.js", "/static/icon.svg", "/static/icons.svg"),
+        "/static/asset",
+    )
+)
+
+
+def _route_label(target: str) -> str:
+    try:
+        raw_path = urlsplit(target).path
+    except ValueError:
+        return "-"
+    if match := _FEED_RE.fullmatch(raw_path):
+        if re.fullmatch(r"[A-Za-z0-9_-]+", match[1]) and not re.search(r"[\x00-\x20\x7f]", target):
+            return _LOG_FEEDS[match[2]]
+    path = unquote(raw_path)
+    if path.startswith("/api/") and (match := _SOURCE_ROUTE.fullmatch(path[4:])):
+        return "/api/sources/:id/refresh" if match[2] else "/api/sources/:id"
+    return _LOG_ROUTES.get(path, "-")
+
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -179,6 +229,11 @@ class Server(ThreadingHTTPServer):
         finally:
             self._slots.release()
 
+    def handle_error(self, request, client_address):
+        log.error(
+            "%s HTTP connection failed: %s", client_address[0], failure_reason(sys.exception())
+        )
+
 
 class Handler(BaseHTTPRequestHandler):
     server: Server
@@ -197,19 +252,35 @@ class Handler(BaseHTTPRequestHandler):
         super().finish()
         self.app.db.close()  # this thread's SQLite connection ends with its connection
 
-    def _redact(self, text: str) -> str:
-        """Strip feed tokens and query strings, however the client encoded them."""
-        for _ in range(3):  # undo double or triple percent-encoding too
-            decoded = unquote(text, errors="replace")
-            if decoded == text:
-                break
-            text = decoded
-        text = _REDACT_RE.sub("/feed/***", text)
-        text = text.replace(self.app.cfg.feed_token, "***")
-        return re.sub(r"\?\S*", "", text)
+    def handle_one_request(self):
+        # A reused connection can time out before the stdlib parses its next request.
+        self.command = None
+        self.path = ""
+        super().handle_one_request()
 
-    def log_message(self, fmt, *args):  # never log feed tokens or query strings
-        log.info("%s %s", self.address_string(), self._redact(fmt % args))
+    def _log_fields(self) -> tuple[str, str]:
+        return _LOG_METHODS.get(self.command, "-"), _route_label(self.path)
+
+    def send_error(self, code, message=None, explain=None):
+        # The stdlib supplies request fragments and exception messages in these fields.
+        super().send_error(code)
+
+    def log_request(self, code="-", size="-"):
+        status = int(code) if isinstance(code, int) else "-"
+        log.info("%s %s %s %s", self.client_address[0], *self._log_fields(), status)
+
+    def log_error(self, fmt, *args):
+        # send_error already records the response through log_request.
+        if fmt == "Request timed out: %r":
+            log.info(
+                "%s %s %s - request timed out: I/O (ETIMEDOUT)",
+                self.client_address[0],
+                *self._log_fields(),
+            )
+
+    def log_message(self, fmt, *args):
+        # Generic stdlib messages may include raw request text.
+        pass
 
     def _base_headers(self, status: int, ctype: str, length: int | None, extra: dict):
         if self._must_close(status):
@@ -335,7 +406,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.app.db.one("SELECT 1")
                 return self.send_json({"status": "ok", "version": __version__})
             # Tokens are [A-Za-z0-9_-], so a real feed URL never needs encoding;
-            # matching the raw path refuses encoded variants that dodge log redaction.
+            # matching the raw path refuses encoded variants.
             m = _FEED_RE.match(parts.path)
             if m and method == "GET":
                 return self.serve_feed(m.group(1), m.group(2))
@@ -348,11 +419,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error_json(exc.status, exc.message)
         except (BrokenPipeError, ConnectionResetError):
             pass
-        except Exception:  # noqa: BLE001
-            log.exception(
-                "request failed: %s %s",
-                method,
-                self._redact(self.path),
+        except Exception as exc:  # noqa: BLE001
+            log.error(
+                "request failed: %s %s: %s",
+                *self._log_fields(),
+                failure_reason(exc),
             )
             try:
                 self.send_error_json(500, "Internal error.")
@@ -475,7 +546,7 @@ class Handler(BaseHTTPRequestHandler):
         handler = routes.get((method, path))
         if handler:
             return handler()
-        m = re.fullmatch(r"/sources/(\d+)(/refresh)?", path)
+        m = _SOURCE_ROUTE.fullmatch(path)
         if m:
             sid = int(m.group(1))
             if m.group(2) and method == "POST":
@@ -928,7 +999,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     path.unlink(missing_ok=True)
                 except OSError as exc:  # the worker tries again after the refresh queued below
-                    log.warning("could not remove a guide file: %s", exc)
+                    log.warning(
+                        "could not remove a guide file for source %d: %s", sid, failure_reason(exc)
+                    )
         engine.invalidate_catalog()
         if origin_changed or fields.get("enabled") == 1:
             engine.request_refresh([sid])

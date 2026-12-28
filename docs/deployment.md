@@ -46,9 +46,52 @@ default 8080.
 
 ## Logs
 
-stdout/stderr, viewed in your host's log view. Level from `LOG_LEVEL` (default `INFO`). Feed tokens
-are masked as `/feed/***/` and query strings are never logged. Your reverse proxy or hosting
-panel may log the full request URL, including the token, so check its access-log settings.
+AIOLineup writes application logs to the container's standard streams. At `LOG_LEVEL=INFO`
+(the default), each HTTP response records the socket peer IP, method, fixed route label and
+status. The peer may be the proxy. Recognized feed paths use `/feed/***/` and the feed filename.
+Unknown fields use `-`. Request and worker diagnostics use fixed messages, source IDs when
+available, and failure categories, even at `DEBUG`. Admin status can still include upstream error
+details, with the existing Xtream password masking.
+
+### Coolify proxy logs
+
+The proxy receives the original URL before AIOLineup can label it. Traefik or Caddy access
+logs, proxy error and debug logs, upstream gateways and log collectors may record it.
+AIOStreams and players may also record feed or direct playback URLs.
+
+1. In Coolify, open the target server's **Proxy → Configuration**. Identify the running
+   proxy type and version from its image and version output. Inspect the active configuration
+   for AIOLineup's host and aliases, HTTPS routes, HTTP redirect routes, and fallback or error
+   handlers. Check the proxy's runtime log level and every output that receives its logs.
+   [Coolify proxy overview](https://coolify.io/docs/core/networking/proxy/overview)
+2. **Traefik.** Where the installed version supports router-level access log settings
+   (see the v3.6 example), set
+   `traefik.http.routers.<actual-router-name>.observability.accesslogs=false` on each
+   applicable Docker router. For a file-provider router, use `observability.accessLogs: false`
+   inside that router. Use the existing router names from Coolify's generated configuration so
+   the setting applies to the actual routes. Include separate HTTP redirect routers, if present.
+   An entry-point redirect can use an internal router, so check the installed version's
+   `accessLog.addInternals` setting and test that path separately. Keep the shared access-log
+   configuration for other apps. [Traefik v3.6 router observability](https://doc.traefik.io/traefik/v3.6/reference/routing-configuration/http/routing/observability/)
+3. **Caddy.** For a dedicated AIOLineup site, remove any site-specific `log` directive that
+   enables access logging there, for example a resource label such as `caddy_0.log.output`.
+   If a shared logger covers the site, use a host-scoped `log_skip` in the matching site or
+   route where the installed build supports it. The directive was named `skip_log` before
+   Caddy 2.8. Use the resource's managed configuration and inspect the effective Caddy config
+   after adaptation. Test automatic HTTP redirects and error handlers separately because they
+   can run outside the site route. Preserve logging for other sites.
+   [Coolify Caddy configuration](https://coolify.io/docs/core/networking/proxy/caddy/overview)
+   [Caddy log_skip](https://caddyserver.com/docs/caddyfile/directives/log_skip)
+
+Verify in an isolated proxy and app setup with synthetic data before relying on the settings.
+Use a unique fake feed token and query marker, and check both raw and percent-encoded forms.
+Exercise successful and refused feeds, HTTP redirects, HTTPS, malformed requests and
+proxy-generated errors. Check the application output separately from proxy access logs,
+proxy error and debug output, and downstream collectors. As positive controls, confirm
+AIOLineup emits its fixed route and status and that an unrelated route with access logging
+enabled still reaches the expected proxy sink. Check response statuses too, so a dropped
+request cannot pass the test. Treat unsupported settings, untested outputs and routes that
+bypass the configured handler as uncovered until verified.
 
 ## Backups
 

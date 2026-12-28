@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .fetch import open_maybe_gzip
+from .log_safety import failure_reason
 
 log = logging.getLogger(__name__)
 
@@ -377,7 +378,7 @@ def assemble(
         except FileNotFoundError:
             had_xml = False
         except OSError as exc:  # a data folder without hard links must still publish
-            log.warning("could not keep a copy of the previous guide: %s", exc)
+            log.warning("could not keep a copy of the previous guide: %s", failure_reason(exc))
         os.replace(tmp_xml, out_xml)
         try:
             os.replace(tmp_gz, out_gz)
@@ -399,5 +400,5 @@ def assemble(
             try:
                 p.unlink(missing_ok=True)
             except OSError as exc:
-                log.warning("could not remove guide file %s: %s", p, exc)
+                log.warning("could not remove guide file: %s", failure_reason(exc))
     return stats

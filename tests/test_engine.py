@@ -1,3 +1,4 @@
+import errno
 import functools
 import io
 import json
@@ -81,6 +82,31 @@ class EngineTests(unittest.TestCase):
 
     def playlist(self) -> list[m3u.Entry]:
         return list(m3u.parse(self.engine.playlist_path.read_text().splitlines()))
+
+    def test_upstream_failures_keep_details_in_admin_status_only(self):
+        error = "https://provider.example/synthetic-user/synthetic-password?key=synthetic%2Fkey"
+        self.add_guide(3, "https://g/guide.xml", 10, "")
+        self.up.content["https://a/a.m3u"] = fetch.FetchError(error)
+        with (
+            mock.patch.object(
+                engine_mod.xmltv, "scan", side_effect=engine_mod.xmltv.GuideError(error)
+            ),
+            self.assertLogs("aiolineup", "DEBUG") as logs,
+        ):
+            self.refresh(1, 3)
+        self.assertIn("WARNING:aiolineup:source 1 refresh failed: fetch", logs.output)
+        self.assertIn("WARNING:aiolineup:guide source 3 refresh failed: guide", logs.output)
+        for marker in ("synthetic-user", "synthetic-password", "synthetic%2Fkey"):
+            self.assertNotIn(marker, "\n".join(logs.output))
+        self.assertEqual(
+            [
+                row["last_error"]
+                for row in self.db.query(
+                    "SELECT last_error FROM sources WHERE id IN (1, 3) ORDER BY id"
+                )
+            ],
+            [error, error],
+        )
 
     # ------------------------------------------------------------ catalogue / playlist
 
@@ -398,13 +424,16 @@ class EngineTests(unittest.TestCase):
                 self.engine = self.env.reopen()
                 self.db = self.env.db
                 with (
-                    mock.patch.object(module, name, side_effect=OSError("disk full")),
+                    mock.patch.object(
+                        module, name, side_effect=OSError(errno.ENOSPC, "synthetic-disk-secret")
+                    ),
                     self.assertLogs("aiolineup", "ERROR") as logs,
                 ):
                     self.engine.start()
                 try:
                     self.assertTrue(self.engine._thread.is_alive())
-                    self.assertIn("disk full", "".join(logs.output))
+                    self.assertIn("I/O (ENOSPC)", "".join(logs.output))
+                    self.assertNotIn("synthetic-disk-secret", "".join(logs.output))
                     self.assertFalse(getattr(self.engine, failed).exists())
                     self.assertTrue(getattr(self.engine, built).exists())
                     self.assertIsNone(self.engine.current_job)
@@ -2146,6 +2175,29 @@ class XtreamTests(unittest.TestCase):
                     errors = f"{src['last_error']} {src['guide_last_error']}"
                     self.assertIn("***", errors)
                     self.assertNotIn("S3cret", errors + "\n".join(logs.output))
+                    self.assertNotIn(LOGIN_QUERY.split("&")[0], "\n".join(logs.output))
+                    self.assertNotIn(PROVIDER, "\n".join(logs.output))
+
+    def test_worker_failures_keep_status_details_out_of_logs(self):
+        src = dict(self.source())
+        marker = "synthetic-user:synthetic-p%2Fw?key=synthetic-key"
+        upstream = RuntimeError(marker)
+        upstream.__cause__ = ValueError("synthetic-chained-secret")
+        for kind in ("m3u", "xmltv", "xtream"):
+            src["kind"] = kind
+            with (
+                self.subTest(kind=kind),
+                mock.patch.object(self.engine, "_mark", side_effect=sqlite3.Error(marker)),
+                self.assertLogs("aiolineup", "DEBUG") as logs,
+            ):
+                self.assertFalse(
+                    self.engine._refresh_one(src, mock.Mock(side_effect=upstream), "last_error")
+                )
+            output = "\n".join(logs.output)
+            self.assertIn("source 1 refresh failed: unexpected", output)
+            self.assertIn("could not save refresh error for source 1: database", output)
+            self.assertNotIn(marker, output)
+            self.assertNotIn("synthetic-chained-secret", output)
 
     def test_a_source_edited_during_its_refresh_stores_nothing(self):
         real = self.up.download_to_file

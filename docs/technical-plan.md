@@ -32,7 +32,9 @@ See the Development section of the [README](../README.md) (layout block).
 
 Single admin with a signed session cookie (HttpOnly, SameSite=Strict, 30 days), login rate limit
 (10 failures / 15 min), CSRF blocked by `X-Requested-With` + same-origin, data only as a JSON body. Feeds need
-only the path token (constant-time compare, masked in logs). SSRF: http/https only, public
+only the path token (constant-time compare). The application logs fixed route labels and failure
+categories. Configure proxy logging separately as described in [Deployment](deployment.md#logs).
+SSRF: http/https only, public
 address check on every hop unless `ALLOW_PRIVATE_SOURCES` (embedded IPv4 checked for NAT64 and similar forms), connection
 pinned to the checked addresses, ≤5 redirects, size limits during
 download and decompression. Expat loads no external entities or external DTDs and rejects expansion bombs. Strict
@@ -73,7 +75,8 @@ channel's key is `xc:<provider_key>:<stream_id>`: guide ids are shared by unrela
 they never identify one. `streams.url` holds `xtream://<source>/<stream>`; only `build_playlist`
 turns it into `BASE/live/U/P/ID.m3u8` (`.ts` without HLS). Channel lists are refreshed before
 guides. Each channel's guide order is the picked one, its own provider's, then priority. Status
-columns and logs have the password replaced by `***`. 50 000 channels (17 MiB of JSON) peaked at
+columns keep diagnostic details with the password replaced by `***`. Application logs record
+the operation, numeric source ID and failure category. 50 000 channels (17 MiB of JSON) peaked at
 29 MiB, against 26 MiB for the interpreter alone (2026-12-27, `measure_memory.py`).
 
 Output `group-title`: the playlist feed carries up to 8 categories per channel as

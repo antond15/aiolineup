@@ -297,18 +297,22 @@ class AssembleTests(unittest.TestCase):
         self.assertFalse(out_xml.with_name("guide.xml.previous").exists())
 
     def test_published_guide_reports_success_if_rollback_link_cannot_be_removed(self):
-        out_xml, out_gz = self.dir / "guide.xml", self.dir / "guide.xml.gz"
+        out_xml, out_gz = self.dir / "synthetic-guide-key.xml", self.dir / "guide.xml.gz"
         out_xml.write_bytes(b"old XML")
-        previous = self.dir / "guide.xml.previous"
+        previous = out_xml.with_suffix(".xml.previous")
         unlink = Path.unlink
 
         def fail_unlink(path, *args, **kwargs):
             if path == previous and previous.exists():
-                raise OSError("cleanup failed")
+                raise OSError("synthetic-cleanup-secret")
             unlink(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "unlink", fail_unlink), self.assertLogs(xmltv.log, "WARNING"):
+        with (
+            mock.patch.object(Path, "unlink", fail_unlink),
+            self.assertLogs(xmltv.log, "DEBUG") as logs,
+        ):
             stats = xmltv.assemble([], {}, [], out_xml, out_gz, not_before=None, not_after=None)
+        self.assertEqual(logs.output, ["WARNING:aiolineup.xmltv:could not remove guide file: I/O"])
         self.assertEqual(stats.size_bytes, out_xml.stat().st_size)
         self.assertEqual(stats.gz_size_bytes, out_gz.stat().st_size)
 

@@ -26,6 +26,7 @@ from pathlib import Path
 from . import __version__, fetch, m3u, updates, xmltv, xtream
 from .config import Config
 from .db import Database
+from .log_safety import failure_reason
 
 log = logging.getLogger("aiolineup")
 
@@ -743,7 +744,7 @@ class Engine:
             return False
         except (fetch.FetchError, ValueError, OSError, EOFError, zlib.error) as exc:
             self._mark(src, last_attempt=now, last_error=str(exc))
-            log.warning("source %s refresh failed: %s", sid, exc)
+            log.warning("source %d refresh failed: %s", sid, failure_reason(exc))
             return False
         finally:
             tmp.unlink(missing_ok=True)
@@ -852,7 +853,7 @@ class Engine:
         ) as exc:
             error = xtream.redact(str(exc), src)
             self._mark(src, last_attempt=now, last_error=error)
-            log.warning("source %s refresh failed: %s", sid, error)
+            log.warning("source %d refresh failed: %s", sid, failure_reason(exc))
             return False
         finally:
             tmp.unlink(missing_ok=True)
@@ -1075,7 +1076,7 @@ class Engine:
             self.schedule_tmp_path(sid).unlink(missing_ok=True)
             error = xtream.redact(str(exc), src) if own else str(exc)
             self._mark(src, **status(last_attempt=now, last_error=error))
-            log.warning("guide source %s refresh failed: %s", sid, error)
+            log.warning("guide source %d refresh failed: %s", sid, failure_reason(exc))
             return False
         # Store before swapping the files: if storing fails, the transaction rolls back and
         # the previous raw guide and fragment stay in place (the caller removes the temp files).
@@ -1098,7 +1099,7 @@ class Engine:
             return False
         except (sqlite3.Error, ValueError, OSError) as exc:
             self._mark(src, **status(last_attempt=now, last_error=f"Could not store guide: {exc}"))
-            log.warning("guide source %s store failed: %s", sid, exc)
+            log.warning("guide source %d store failed: %s", sid, failure_reason(exc))
             return False
         try:
             try:
@@ -1118,7 +1119,7 @@ class Engine:
                 fragment_key=None,
                 **status(etag=None, last_modified=None, last_error=f"Could not save guide: {exc}"),
             )
-            log.warning("guide source %s file swap failed: %s", sid, exc)
+            log.warning("guide source %d file swap failed: %s", sid, failure_reason(exc))
             return True
         log.info(
             "guide source %s: %d channels, %d programmes kept, %.0f MiB decompressed",
@@ -1141,7 +1142,11 @@ class Engine:
                 try:
                     path.unlink(missing_ok=True)
                 except OSError as exc:
-                    log.warning("could not remove stale guide file %s: %s", path, exc)
+                    log.warning(
+                        "could not remove stale guide file for source %d: %s",
+                        sid,
+                        failure_reason(exc),
+                    )
             raise _SourceReplaced
 
     def _cleanup_tmp(self, sid: int) -> None:
@@ -1478,8 +1483,8 @@ class Engine:
         its UI from starting; the feed answers 503 until a later build works."""
         try:
             build()
-        except Exception:  # noqa: BLE001
-            log.exception("initial feed build failed")
+        except Exception as exc:  # noqa: BLE001
+            log.error("initial feed build failed: %s", failure_reason(exc))
 
     def stop(self) -> None:
         with self._cond:
@@ -1539,7 +1544,7 @@ class Engine:
                 allow_private=self.cfg.allow_private_sources,
             )
         except fetch.FetchError as exc:
-            log.warning("update check failed: %s", exc)
+            log.warning("update check failed: %s", failure_reason(exc))
         self.db.set_kv("update_check", {"checked_at": now, "latest": latest})
 
     def available_update(self) -> str | None:
@@ -1606,16 +1611,16 @@ class Engine:
                     continue  # an import swapped the data and queued everything again
                 try:
                     self._execute(refresh_ids, do_playlist, refresh_metadata)
-                except Exception:  # noqa: BLE001 - never let the worker die
-                    log.exception("background job failed")
+                except Exception as exc:  # noqa: BLE001 - never let the worker die
+                    log.error("background job failed: %s", failure_reason(exc))
                 finally:
                     self.current_job = None
             # Outside the lock: it touches no feed data, so a backup import need not wait.
             if self._update_check_due():
                 try:
                     self.check_for_update()
-                except Exception:  # noqa: BLE001
-                    log.exception("update check failed")
+                except Exception as exc:  # noqa: BLE001
+                    log.error("update check failed: %s", failure_reason(exc))
 
     def replace_all(self, write: Callable[[sqlite3.Connection], None], sources: list[int]) -> None:
         """Replaces the admin's data: `write` runs in one transaction on a database it may
@@ -1635,7 +1640,9 @@ class Engine:
                         try:
                             p.unlink(missing_ok=True)
                         except OSError as exc:  # the refresh replaces it; never leave a half import
-                            log.warning("import: could not remove a cache file: %s", exc)
+                            log.warning(
+                                "import: could not remove a cache file: %s", failure_reason(exc)
+                            )
             finally:  # the data is already replaced: the rest must happen whatever went wrong
                 self.invalidate_catalog()
                 with self._cond:
@@ -1663,19 +1670,14 @@ class Engine:
         try:
             return refresh(src)
         except Exception as exc:
-            if src["kind"] == "xtream":  # no traceback: it could quote an address with the login
-                message = xtream.redact(str(exc), src)
-                log.error("source %s refresh failed: %s: %s", sid, type(exc).__name__, message)
-            else:
-                message = str(exc)
-                log.exception("source %s refresh failed", sid)
+            log.error("source %d refresh failed: %s", sid, failure_reason(exc))
+            message = xtream.redact(str(exc), src) if src["kind"] == "xtream" else str(exc)
             try:
                 attempt = error_column.replace("error", "attempt")
                 self._mark(src, **{attempt: time.time(), error_column: message})
             except Exception as failed:
-                # Named, not traced: the chained traceback would quote `exc`.
                 log.error(
-                    "could not save refresh error for source %s: %s", sid, type(failed).__name__
+                    "could not save refresh error for source %d: %s", sid, failure_reason(failed)
                 )
             return False
 
@@ -1711,15 +1713,15 @@ class Engine:
             self.current_job = "Refreshing language metadata"
             try:
                 self.refresh_languages()
-            except Exception:
-                log.exception("language metadata refresh failed")
+            except Exception as exc:
+                log.error("language metadata refresh failed: %s", failure_reason(exc))
             do_playlist = True
         if do_playlist:
             self.current_job = "Building playlist"
             try:
                 self.build_playlist()
-            except Exception:
-                log.exception("playlist build failed")
+            except Exception as exc:
+                log.error("playlist build failed: %s", failure_reason(exc))
         with self._cond:
             epg_due = self._pending_epg_at is not None and self._pending_epg_at <= time.time()
             force = self._force_epg_scan
@@ -1730,8 +1732,8 @@ class Engine:
             self.current_job = "Building guide"
             try:
                 self.build_epg(force_scan=force)
-            except Exception:
-                log.exception("guide build failed")
+            except Exception as exc:
+                log.error("guide build failed: %s", failure_reason(exc))
 
     def _sweep_cache(self) -> None:
         """Remove cache files of sources deleted, and of guides switched off, while a job was

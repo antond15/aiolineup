@@ -1,4 +1,6 @@
+import contextlib
 import dataclasses
+import errno
 import http.client
 import io
 import json
@@ -355,6 +357,97 @@ class WebTests(WebCase):
                 resp, _ = self.request("GET", path)
                 self.assertEqual(resp.status, 404)
         self.assertNotIn(token, self.log_stream.getvalue())
+
+    def test_access_logs_only_use_fixed_fields(self):
+        marker = "synthetic-provider%2Fkey"
+        with self.assertLogs("aiolineup.http", "DEBUG") as logs:
+            self.request("HEAD", f"/health?user={marker}", headers={"X-Forwarded-For": marker})
+            self.request("GET", f"/{marker}")
+            self.request("GET", "/api/sources/918273/refresh")
+            self.request("HEAD", "/feed/not-the-token/epg.xml.gz")
+            self.request("GET", "/feed/%65ncoded/playlist.m3u")
+            self.request("GET", "/static/app.css")
+        self.assertEqual(
+            logs.output,
+            [
+                f"INFO:aiolineup.http:127.0.0.1 {record}"
+                for record in (
+                    "HEAD /health 200",
+                    "GET - 404",
+                    "GET /api/sources/:id/refresh 401",
+                    "HEAD /feed/***/epg.xml.gz 404",
+                    "GET - 404",
+                    "GET /static/asset 200",
+                )
+            ],
+        )
+
+    def test_malformed_requests_have_safe_logs_and_responses(self):
+        stderr = io.StringIO()
+        marker = "synthetic-request%2Fsecret"
+        with self.assertLogs("aiolineup.http", "DEBUG") as logs, contextlib.redirect_stderr(stderr):
+            with socket.create_connection(("127.0.0.1", self.port), timeout=5) as conn:
+                conn.sendall(b"GET /health HTTP/1.1\r\nHost: local\r\n\r\n")
+                good = http.client.HTTPResponse(conn)
+                good.begin()
+                self.assertEqual(good.status, 200)
+                good.read()
+                conn.sendall(f"GET /{marker} extra HTTP/1.1\r\n\r\n".encode())
+                bad = http.client.HTTPResponse(conn)
+                bad.begin()
+                self.assertEqual((bad.status, bad.reason), (400, "Bad Request"))
+                self.assertEqual(bad.getheader("Connection"), "close")
+                self.assertNotIn(marker.encode(), bad.read())
+            resp, body = self.request(marker, "/health")
+            self.assertEqual(resp.status, 501)
+            self.assertEqual(resp.reason, "Not Implemented")
+            self.assertNotIn(marker.encode(), body)
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            ["127.0.0.1 GET /health 200", "127.0.0.1 - - 400", "127.0.0.1 - /health 501"],
+        )
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_request_and_server_failures_never_format_exceptions(self):
+        marker = "synthetic-server%2Fsecret"
+        error = OSError(errno.ENOSPC, marker, marker)
+        error.__cause__ = RuntimeError(marker)
+        stderr = io.StringIO()
+        with self.assertLogs("aiolineup.http", "DEBUG") as logs, contextlib.redirect_stderr(stderr):
+            with mock.patch.object(web.Handler, "serve_feed", side_effect=error):
+                resp, data = self.request("GET", "/feed/feedtoken_0123456789/playlist.m3u")
+                self.assertEqual(resp.status, 500)
+                self.assertEqual(json.loads(data)["error"], "Internal error.")
+            # Run the same server error path synchronously so stderr capture includes cleanup.
+            with mock.patch.object(self.server, "finish_request", side_effect=error):
+                with socket.socket() as request:
+                    self.assertTrue(self.server._slots.acquire(blocking=False))
+                    self.server.process_request_thread(request, ("127.0.0.1", 0))
+        output = "\n".join(logs.output) + stderr.getvalue()
+        self.assertNotIn(marker, output)
+        self.assertIn("request failed", output)
+        self.assertIn("HTTP connection failed", output)
+        self.assertIn("I/O (ENOSPC)", output)
+
+    def test_idle_keep_alive_timeout_does_not_repeat_the_previous_route(self):
+        error = TimeoutError("synthetic-timeout%2Fsecret")
+        # Feed the handler one valid request, then have the next socket read time out.
+        data = io.BytesIO(b"HEAD /health HTTP/1.1\r\nHost: local\r\n\r\n")
+        rfile = mock.Mock(wraps=data)
+        rfile.readline.side_effect = [
+            data.readline(),
+            data.readline(),
+            data.readline(),
+            error,
+        ]
+        request = mock.Mock()
+        request.makefile.return_value = rfile
+        with self.assertLogs("aiolineup.http", "DEBUG") as logs:
+            web.Handler(request, ("127.0.0.1", 0), self.server)
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            ["127.0.0.1 HEAD /health 200", "127.0.0.1 - - - request timed out: I/O (ETIMEDOUT)"],
+        )
 
     def test_negative_content_length_refused(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

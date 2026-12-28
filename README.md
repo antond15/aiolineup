@@ -190,7 +190,9 @@ missing languages. You can turn this off in **Settings**.
 
 * The admin UI uses a signed, HttpOnly, `SameSite=Strict` session cookie, rate-limited logins
   and CSRF checks on every change. There is a single admin account.
-* Feed tokens are compared in constant time and masked in logs.
+* Feed tokens are compared in constant time. Application logs use fixed route labels and
+  failure categories. Proxies and players can record the original URLs.
+  [Deployment log settings](docs/deployment.md#logs)
 * Upstream fetches are limited to public http/https addresses, checked on every redirect and
   pinned against DNS rebinding, with size and time limits.
 * The XML parser refuses external entities and entity-expansion bombs. The UI runs under a

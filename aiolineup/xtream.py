@@ -54,7 +54,7 @@ def live_url(src, stream_id: str) -> str:
 
 
 def redact(text: str, src) -> str:
-    """`text` without the source's password, for status columns and the log."""
+    """`text` without the source's password, for status columns."""
     password = src["password"]
     if not password:
         return text
