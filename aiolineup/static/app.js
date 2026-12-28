@@ -186,7 +186,7 @@ async function loadVersion() {
   versionAt = performance.now();
   try {
     const { version, repo_url, update } = await api("GET", "/about");
-    const label = update ? `Update available: v${update.version}. You are running v${version}.` : `Version v${version}, open the repository`;
+    const label = update ? `Update available: v${update.version}. Installed version: v${version}.` : `Version v${version}, open the repository`;
     const el = $("#version");
     el.href = update ? update.url : repo_url;
     el.title = label;
@@ -678,7 +678,7 @@ views.sources = async (main, targetId) => {
       h("span", { class: "sr", text: "Channels " }), s.item_count ?? "–",
       h("span", { "aria-hidden": "true", text: " / " }),
       h("span", { class: "sr", text: s.use_guide ? " Guide " : " Guide off" }),
-      s.use_guide ? (s.guide_item_count ?? "–") : "—") : fmtNum(s.item_count);
+      s.use_guide ? (s.guide_item_count ?? "–") : h("span", { "aria-hidden": "true", text: "—" })) : fmtNum(s.item_count);
     const account = provider && s.expires ? expiry(s) : null;
     const until = !provider || !s.expires ? null
       : account ? h("div", {}, state(account[0] ? "err" : "warn", account[1]))

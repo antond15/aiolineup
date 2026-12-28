@@ -175,7 +175,7 @@ td.c-logo, th.c-logo { width: 52px; padding-left: 4px; padding-right: 4px; }
 .tag.miss { color: var(--warn); border-color: rgb(229 166 60 / .5); white-space: normal; }
 .state { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .state .ico { width: 16px; height: 16px; }
-td.c-status .state { white-space: normal; align-items: flex-start; overflow-wrap: anywhere; }
+td.c-status .state, .rt-src td.c-name .state { white-space: normal; align-items: flex-start; overflow-wrap: anywhere; }
 td.c-status .state .ico { margin-top: 2px; }
 .tipper { cursor: help; border-radius: 4px; }
 .tipper:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -221,6 +221,7 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
   .rt-src .c-items { overflow-wrap: anywhere; }
 }
 @media (pointer: coarse) and (min-width: 760px) {
+  .rt-src th:first-child { width: 68px; }
   .rt-src th:nth-child(4) { width: 136px; }
 }
 
@@ -362,7 +363,7 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
   .about a { display: inline-flex; align-items: center; min-height: var(--tap); }
   .nav a { flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: 3px; font-size: 11px; padding: 0; border-radius: 0; }
   .nav a .ico { width: 22px; height: 22px; }
-  .nav a span { text-align: center; line-height: 1.1; }
+  .nav a span { text-align: center; line-height: 1.1; min-height: 2.2em; }
   .nav a.active { background: none; }
   .nav a.active .ico { background: var(--accent-tint); box-sizing: content-box; padding: 3px 14px; margin: -3px -14px; border-radius: 999px; }
   .job { position: sticky; top: 0; width: auto; z-index: 20; padding: 8px 16px; border-top: 0; border-bottom: 1px solid var(--border); }
@@ -414,8 +415,8 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
   .rt-ch tbody tr.missing { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: start; }
 
   /* source card */
-  /* name and toggle on top, then the five values as a 4-up grid (label over value), then actions */
-  .rt-src tbody tr:not(.edit) { display: grid; grid-template-columns: 1fr 1.5fr 1.5fr; gap: 12px 0; align-items: start; }
+  /* Reserve room for two 44px status targets and their separator. */
+  .rt-src tbody tr:not(.edit) { display: grid; grid-template-columns: minmax(64px, 1fr) minmax(108px, 1.5fr) 1.5fr; gap: 12px 0; align-items: start; }
   .rt-src td.c-items { white-space: normal; overflow-wrap: anywhere; }
   .rt-src .c-name { grid-column: 1 / -1; grid-row: 1; min-width: 0; padding-right: 112px; } /* room for the toggle laid over it */
   .rt-src .c-on { grid-column: 1 / -1; grid-row: 1; justify-self: end; }
@@ -455,5 +456,7 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
   .chip button { width: var(--tap); }
   .c-on .chk { min-width: var(--tap); }
   .state.tipper, .rt .state.tipper { min-width: var(--tap); min-height: var(--tap); align-items: center; }
+  .src-status { gap: 2px; }
+  .src-status .tipper { justify-content: center; }
   .state.tipper .ico { margin-top: 0; }
 }
