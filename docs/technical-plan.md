@@ -46,7 +46,7 @@ Schema version in `PRAGMA user_version` (currently 8),
 migrated in `db.py` on start; every start queues a rebuild of both feeds from cached data on
 the worker (a missing file is built before the server starts), since a release usually changes the
 output rules. `epg_schedule` holds every guide channel's programmes from scan
-time to 48 hours later (title, start, stop), so My channels can show what is on now; a scan
+time to 48 hours later (title, start, stop), so Selected channels can show what is on now; a scan
 streams them to a temp file and they replace the source's rows in the same transaction as
 `epg_channels`, before the cached files are swapped. An unchanged guide (HTTP 304) is
 re-scanned from its cached copy once its schedule is 12 hours old. Channel identity: `tvg-id`, else the cleaned name, both compared ignoring case and accents. A
@@ -161,7 +161,7 @@ See [features](features.md).
 
 ## UI
 
-Vanilla JS single page in `aiolineup/static/`, five screens (Overview, My channels, Add channels,
+Vanilla JS single page in `aiolineup/static/`, five screens (Overview, Selected channels, Add channels,
 Sources, Settings), no build step. Details live in `DESIGN.md`.
 
 ## Backups

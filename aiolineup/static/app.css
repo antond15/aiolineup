@@ -199,14 +199,30 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
 .editform { padding: 6px 0; }
 .editform .formgrid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) 120px; }
 /* An Xtream provider's login, under the fields every source has. */
-.formgrid.provider { margin-top: 14px; }
+.formgrid.provider { margin-top: 8px; gap: 10px 14px; }
 .formgrid.provider > .chk { grid-column: 1 / -1; justify-self: start; }
+.formgrid.provider > .banner { grid-column: 1 / -1; }
 @media (min-width: 1100.02px) { /* lined up under Name and Server address */
-  .formpanel .formgrid.provider > :first-child { grid-column-start: 2; }
-  .formpanel .formgrid.provider > .chk { grid-column: 2 / -1; }
+  .formgrid.provider, .editform .formgrid.provider { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-right: 144px; }
+  .formpanel .formgrid.provider { margin-left: 184px; }
 }
-/* A provider row's second line: its guide, under the channel list's status and items. */
-.src-guide { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.src-status { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); }
+.rt-src .row-actions { justify-content: flex-end; }
+@media (min-width: 760px) {
+  /* The name takes the remaining width in all three tables. */
+  .rt-src table { table-layout: fixed; min-width: 940px; }
+  .rt-src th:first-child { width: 52px; }
+  .rt-src th:nth-child(3) { width: 84px; }
+  .rt-src th:nth-child(4) { width: 96px; }
+  .rt-src th:nth-child(5) { width: 140px; }
+  .rt-src th:nth-child(6) { width: 80px; }
+  .rt-src th:nth-child(7) { width: 108px; }
+  .rt-src th:last-child { width: calc(3 * var(--tap) + 36px); text-align: right; }
+  .rt-src .c-items { overflow-wrap: anywhere; }
+}
+@media (pointer: coarse) and (min-width: 760px) {
+  .rt-src th:nth-child(4) { width: 136px; }
+}
 
 /* ---------------------------------------------------------------- my channels: list and panel */
 .lineup-health { padding: 14px 16px; margin-bottom: 14px; }
@@ -346,7 +362,7 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
   .about a { display: inline-flex; align-items: center; min-height: var(--tap); }
   .nav a { flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: 3px; font-size: 11px; padding: 0; border-radius: 0; }
   .nav a .ico { width: 22px; height: 22px; }
-  .nav a span { white-space: nowrap; }
+  .nav a span { text-align: center; line-height: 1.1; }
   .nav a.active { background: none; }
   .nav a.active .ico { background: var(--accent-tint); box-sizing: content-box; padding: 3px 14px; margin: -3px -14px; border-radius: 999px; }
   .job { position: sticky; top: 0; width: auto; z-index: 20; padding: 8px 16px; border-top: 0; border-bottom: 1px solid var(--border); }
@@ -399,7 +415,8 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
 
   /* source card */
   /* name and toggle on top, then the five values as a 4-up grid (label over value), then actions */
-  .rt-src tbody tr:not(.edit) { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 0; align-items: start; }
+  .rt-src tbody tr:not(.edit) { display: grid; grid-template-columns: 1fr 1.5fr 1.5fr; gap: 12px 0; align-items: start; }
+  .rt-src td.c-items { white-space: normal; overflow-wrap: anywhere; }
   .rt-src .c-name { grid-column: 1 / -1; grid-row: 1; min-width: 0; padding-right: 112px; } /* room for the toggle laid over it */
   .rt-src .c-on { grid-column: 1 / -1; grid-row: 1; justify-self: end; }
   .rt-src :is(.c-status, .c-prio, .c-items, .c-used, .c-size) { min-width: 0; padding-right: 8px; white-space: nowrap; }

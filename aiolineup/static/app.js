@@ -6,6 +6,8 @@ const $ = (sel, root = document) => root.querySelector(sel);
 
 function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
+  // Only the static admin sign-in fields should offer 1Password.
+  if (tag === "input") el.setAttribute("data-1p-ignore", "");
   for (const [k, v] of Object.entries(props || {})) {
     if (v === undefined || v === null || v === false) continue;
     if (k === "class") el.className = v;
@@ -225,7 +227,7 @@ function route() {
   leave();
   const m = location.hash.match(/^#\/(\w+)(?:\/(\w+))?/) || [];
   const name = m[1] || "overview";
-  if (name === "epg") { location.replace("#/channels"); return; } // the guide page became My channels
+  if (name === "epg") { location.replace("#/channels"); return; } // the guide page became Selected channels
   const view = views[name] || views.overview;
   document.querySelectorAll(".nav a").forEach((a) => {
     const on = a.dataset.view === (views[name] ? name : "overview");
@@ -239,7 +241,7 @@ function route() {
     if (!main.isConnected) return;
     fail(e);
     const l = main.querySelector(".loading");
-    if (l) l.textContent = "This page could not load. Reload to try again.";
+    if (l) l.textContent = "Couldn’t load this page. Reload to try again.";
   });
 }
 window.addEventListener("hashchange", route);
@@ -300,12 +302,12 @@ views.overview = async (main) => {
         h("div", { class: "head" }, icon("alert"), h("span", { text: `${errors.length} source${errors.length === 1 ? "" : "s"} failing` })),
         ...errors.map((s) => h("div", { class: "fail" },
           h("div", { class: "what" }, h("b", { text: s.name }), h("span", { text: s.error }),
-            h("div", { class: "muted small", text: s.since ? `Serving data from ${fmtAgo(s.since)}` : "Never fetched successfully" })),
+            h("div", { class: "muted small", text: s.since ? `Using data from ${fmtAgo(s.since)}` : "No successful refresh yet" })),
           h("a", { class: "btn", href: `#/sources/${s.id}`, text: "Fix in Sources" }))),
         h("div", { class: "fail" }, h("span", { class: "muted small", text: next }), refreshBtn));
     } else if (!d.sources.length) {
       health = h("section", { class: "health", "aria-label": "Health" },
-        h("div", { class: "msg" }, icon("minus"), h("span", { text: "No sources yet. Add an M3U playlist or an Xtream provider to get started." })),
+        h("div", { class: "msg" }, icon("minus"), h("span", { text: "Add an M3U playlist or Xtream provider to get started." })),
         h("a", { class: "btn primary", href: "#/sources", text: "Add a source" }));
     } else if (!enabled.length || waiting) {
       health = h("section", { class: "health", "aria-label": "Health" },
@@ -339,7 +341,7 @@ views.overview = async (main) => {
         ])),
       h("h2", { text: "Feed URLs" }),
       h("div", { class: "panel feeds" }, feedRow("Playlist (M3U)", d.feeds.playlist), feedRow("Guide (XMLTV)", d.feeds.epg), feedRow("Guide (XMLTV .gz)", d.feeds.epg_gz)),
-      h("p", { class: "note", text: "These URLs contain the feed token. Treat them like a password." + (errors.length ? "" : ` ${next}.`) }),
+      h("p", { class: "note", text: "Keep these links private. The playlist can contain provider passwords." + (errors.length ? "" : ` ${next}.`) }),
     );
   }
 
@@ -436,7 +438,7 @@ views.add = async (main) => {
     chips,
     summary,
     h("div", { class: "panel rt rt-ch selectable" }, h("table", {},
-      h("thead", {}, h("tr", {}, h("th", { class: "c-cb" }, h("span", { class: "sr", text: "Selected" })), h("th", { class: "c-logo" }, h("span", { class: "sr", text: "Logo" })), h("th", { text: "Channel" }), h("th", { text: "Country / language" }), h("th", { class: "hide-md", text: "Categories" }), h("th", { text: "Streams" }), h("th", { text: "EPG", title: "Programme data found in the last guide build" }))),
+      h("thead", {}, h("tr", {}, h("th", { class: "c-cb" }, h("span", { class: "sr", text: "Selected" })), h("th", { class: "c-logo" }, h("span", { class: "sr", text: "Logo" })), h("th", { text: "Channel" }), h("th", { text: "Country / language" }), h("th", { class: "hide-md", text: "Categories" }), h("th", { text: "Streams" }), h("th", { text: "EPG", title: "Programme data in the last guide update" }))),
       tbody)),
     more,
   );
@@ -483,7 +485,7 @@ views.add = async (main) => {
       tbody.replaceChildren();
       fillFacets(d.facets);
       for (const m of d.missing) tbody.append(missingRow(m));
-      if (!d.items.length && !d.missing.length) tbody.append(h("tr", {}, h("td", { colspan: 7, class: "empty", text: d.available ? "No channels match these filters." : "No channels yet. Add or refresh an M3U or Xtream source." })));
+      if (!d.items.length && !d.missing.length) tbody.append(h("tr", {}, h("td", { colspan: 7, class: "empty", text: d.available ? "No channels match these filters." : "Add or refresh a playlist or Xtream provider." })));
     }
     for (const it of d.items) tbody.append(row(it));
     offset += d.items.length;
@@ -518,7 +520,7 @@ views.add = async (main) => {
       const d = await api("POST", "/selection", want ? { select: [it.key] } : { deselect: [it.key] });
       if (want && !d.changed) { // a refresh removed it since the list loaded
         cb.checked = false;
-        toast("That channel is no longer available.", 4000);
+        toast("This channel is no longer available.", 4000);
         return load(true);
       }
       // A reload that started before this reply may show the old state: ask again.
@@ -589,7 +591,7 @@ views.add = async (main) => {
     const cb = h("input", { type: "checkbox", checked: true, "aria-label": `Selected: ${m.name} (missing upstream)` });
     const tr = h("tr", { class: "selected missing" },
       h("td", { class: "c-cb" }, cb),
-      h("td", { colspan: 6 }, h("div", { class: "chname", text: m.name }), h("span", { class: "tag miss", text: "Missing from all enabled sources. Kept selected, returns automatically." })));
+      h("td", { colspan: 6 }, h("div", { class: "chname", text: m.name }), h("span", { class: "tag miss", text: "Still selected. Returns when a source lists it again." })));
     cb.addEventListener("change", async () => {
       cb.disabled = true;
       const drawnAt = resets;
@@ -634,9 +636,9 @@ views.sources = async (main, targetId) => {
       pageHead("Sources", h("button", { class: "primary", "aria-expanded": String(formOpen), "aria-controls": "add-source", onclick: () => { formOpen = !formOpen; draw(); if (formOpen) form.querySelector("input[name=name]").focus(); } },
         icon(formOpen ? "x" : "plus"), h("span", { text: formOpen ? "Close" : "Add source" }))),
       formOpen ? form : null,
-      ...section("m3u", "M3U playlists", "Channels from all enabled playlists are merged. Lower priority numbers come first when ordering stream alternatives."),
-      ...section("xmltv", "XMLTV guides", "Guides may be plain or .gz. Each selected channel takes its programmes from the first guide (lowest priority number) that has data for it; a guide you picked by hand goes first."),
-      ...section("xtream", "Xtream providers", "Every channel of a provider is listed on its own; two logins to one provider share them, the second as a fallback. A provider's channels try its guide first, other channels by priority."),
+      ...section("m3u", "M3U playlists", "Lower numbers put a playlist’s streams first by default."),
+      ...section("xmltv", "XMLTV guides", "Use plain or gzipped XMLTV. Each channel uses one guide. Manual matches take priority, followed by the provider’s guide and then other guides in priority order."),
+      ...section("xtream", "Xtream providers", "A second login adds backup streams. Status and Items show channels first, then the guide."),
     );
     if (targetId && !scrolled) {
       const t = main.querySelector(`[data-source-id="${targetId}"]`);
@@ -668,9 +670,15 @@ views.sources = async (main, targetId) => {
     if (editing.has(s.id)) return editing.get(s.id);
     const provider = s.kind === "xtream";
     const tr = h("tr", { "data-source-id": s.id, class: [String(s.id) === targetId ? "target" : "", s.channels_used === 0 && !s.guide_used ? "unused" : ""].join(" ").trim() || null });
-    const status = fetchStatus(s.pending, s.last_error, s.last_attempt, s.last_success);
-    const guideStatus = !provider ? null : h("div", { class: "src-guide" }, h("span", { text: s.use_guide ? "Guide" : "Guide off" }),
-      s.use_guide ? fetchStatus(s.pending, s.guide_last_error, s.guide_last_attempt, s.guide_last_success, "Guide") : null);
+    const status = fetchStatus(s.pending, s.last_error, s.last_attempt, s.last_success, provider ? "Channels" : "");
+    const guideStatus = !provider ? null : s.use_guide
+      ? fetchStatus(s.pending, s.guide_last_error, s.guide_last_attempt, s.guide_last_success, "Guide")
+      : h("span", { role: "img", "aria-label": "Guide off", text: "—" });
+    const items = provider ? h("span", {},
+      h("span", { class: "sr", text: "Channels " }), s.item_count ?? "–",
+      h("span", { "aria-hidden": "true", text: " / " }),
+      h("span", { class: "sr", text: s.use_guide ? " Guide " : " Guide off" }),
+      s.use_guide ? (s.guide_item_count ?? "–") : "—") : fmtNum(s.item_count);
     const account = provider && s.expires ? expiry(s) : null;
     const until = !provider || !s.expires ? null
       : account ? h("div", {}, state(account[0] ? "err" : "warn", account[1]))
@@ -678,22 +686,23 @@ views.sources = async (main, targetId) => {
     const unit = s.kind === "xmltv" ? "guide" : provider ? "provider" : "playlist";
     const inUse = s.channels_used === null
       ? h("span", { class: "muted", title: `Disabled ${unit}`, text: "—" })
-      : s.channels_used === 0 ? state("warn", "0", `No selected channel uses this ${unit}`)
+      : s.channels_used === 0 ? state("warn", "0", `No selected channels use this ${unit}`)
       : h("span", { title: `Selected channels using this ${unit}`, text: fmtNum(s.channels_used) });
     const en = h("input", { type: "checkbox", checked: !!s.enabled, "aria-label": `Enabled: ${s.name}`, onchange: (e) => api("PUT", `/sources/${s.id}`, { enabled: e.target.checked }).then(render).catch(fail) });
     tr.append(
       h("td", { class: "c-on" }, h("label", { class: "chk" }, en, h("span", { class: "enabled-text", "aria-hidden": "true", text: "Enabled" }))),
-      h("td", { class: "c-name" }, h("div", { class: "chname", text: s.name }), h("div", { class: "chid url-cell", title: s.url, text: s.url }), until),
+      h("td", { class: "c-name" }, h("div", { class: "chname", text: s.name }), h("div", { class: "chid url-cell", title: s.url, text: s.url }), until,
+        provider && /^http:/i.test(s.url) ? state("warn", "HTTP sends credentials unencrypted") : null),
       h("td", { class: "c-prio", "data-label": "Priority", text: s.priority }),
-      h("td", { class: "c-status", "data-label": "Status" }, status, guideStatus),
-      h("td", { class: "c-items", "data-label": "Items" }, fmtNum(s.item_count),
-        provider && s.use_guide ? h("div", { class: "src-guide", text: `Guide ${fmtNum(s.guide_item_count)}` }) : null),
+      h("td", { class: "c-status", "data-label": "Status" }, h("span", { class: "src-status" }, status,
+        provider ? h("span", { "aria-hidden": "true", text: "/" }) : null, guideStatus)),
+      h("td", { class: "c-items", "data-label": "Items" }, items),
       h("td", { class: "c-used", "data-label": "In use" }, inUse),
       h("td", { class: "c-size", "data-label": "Size", text: fmtBytes(s.size_bytes) }),
       h("td", { class: "c-act" }, h("div", { class: "row-actions" },
         btn("refresh", null, { class: "icon", title: "Refresh", "aria-label": `Refresh ${s.name}`, onclick: () => api("POST", `/sources/${s.id}/refresh`).then(() => { toast("Refresh queued"); return render(); }).catch(fail) }),
         btn("edit", null, { class: "icon", title: "Edit", "aria-label": `Edit ${s.name}`, onclick: () => { const er = editRow(s); editing.set(s.id, er); tr.replaceWith(er); er.querySelector("input").focus(); } }),
-        btn("trash", null, { class: "icon danger", title: "Delete", "aria-label": `Delete ${s.name}`, onclick: () => confirm(`Delete source “${s.name}”? Selections are kept.`) && api("DELETE", `/sources/${s.id}`).then(render).catch(fail) }))),
+        btn("trash", null, { class: "icon danger", title: "Delete", "aria-label": `Delete ${s.name}`, onclick: () => confirm(`Delete “${s.name}”? Channel selections will stay.`) && api("DELETE", `/sources/${s.id}`).then(render).catch(fail) }))),
     );
     return tr;
   };
@@ -702,16 +711,20 @@ views.sources = async (main, targetId) => {
 
   // A provider's login and guide switch. The fields are not `required`: a pasted address can
   // fill them on the server.
-  const loginFields = (s) => {
+  const loginFields = (url, s) => {
+    const warning = banner("warn", "HTTP sends provider credentials unencrypted. Use HTTPS if available.");
+    const checkAddress = () => { warning.hidden = !/^http:/i.test(url.value.trim()); };
+    url.addEventListener("input", checkAddress);
+    checkAddress();
     const username = h("input", { name: "username", value: s?.username || "", maxlength: 255, autocomplete: "off" });
-    const password = h("input", { name: "password", type: "password", maxlength: 255, autocomplete: "new-password" });
+    const password = h("input", { name: "password", type: "password", maxlength: 255, autocomplete: "off" });
     const guide = h("input", { type: "checkbox", checked: s ? !!s.use_guide : true });
     return {
       grid: h("div", { class: "formgrid provider" }, field("Username", username),
-        field("Password", password, s ? "Leave empty to keep it." : null),
-        h("label", { class: "chk" }, guide, h("span", { text: "Use the provider's guide" }))),
+        field("Password", password, s ? "Leave blank to keep the current password" : null),
+        h("label", { class: "chk" }, guide, h("span", { text: "Use the provider's guide" })), warning),
       values: () => ({ username: username.value, password: password.value, use_guide: guide.checked }),
-      reset: () => { username.value = ""; password.value = ""; guide.checked = true; },
+      reset: () => { username.value = ""; password.value = ""; guide.checked = true; checkAddress(); },
     };
   };
 
@@ -719,11 +732,11 @@ views.sources = async (main, targetId) => {
     const name = h("input", { value: s.name, maxlength: 100 });
     const url = h("input", { value: s.url, type: "url" });
     const prio = h("input", { type: "number", value: s.priority });
-    const login = s.kind === "xtream" ? loginFields(s) : null;
+    const login = s.kind === "xtream" ? loginFields(url, s) : null;
     const save = () => api("PUT", `/sources/${s.id}`, { name: name.value, url: url.value, priority: Number(prio.value), ...login?.values() })
       .then(() => { editing.delete(s.id); return render(); }).catch(fail);
     return h("tr", { class: "edit", "data-source-id": s.id }, h("td", { colspan: 8 }, h("div", { class: "editform" },
-      h("div", { class: "formgrid" }, field("Name", name), field(login ? "Server address" : "URL", url), field("Priority", prio, "Lower is preferred")),
+      h("div", { class: "formgrid" }, field("Name", name), field(login ? "Server address" : "URL", url), field("Priority", prio, "Lower numbers first")),
       login?.grid,
       h("div", { class: "formactions" },
         h("button", { class: "primary", onclick: save, text: "Save" }),
@@ -735,14 +748,14 @@ views.sources = async (main, targetId) => {
     const name = h("input", { name: "name", required: true, maxlength: 100 });
     const url = h("input", { name: "url", required: true, type: "url" });
     const prio = h("input", { name: "priority", type: "number", value: 100 });
-    const login = loginFields();
+    const login = loginFields(url);
     const address = field("URL", url);
     const sync = () => {
       const provider = kind.value === "xtream";
       login.grid.hidden = !provider;
       address.firstChild.textContent = provider ? "Server address" : "URL";
       url.placeholder = provider ? "http://host:port" : "https://…";
-      name.placeholder = provider ? "e.g. My provider" : "e.g. iptv-org US";
+      name.placeholder = provider ? "e.g. Home TV" : "e.g. iptv-org US";
     };
     sync();
     return h("form", { id: "add-source", class: "panel pad formpanel", onsubmit: async (e) => {
@@ -753,7 +766,7 @@ views.sources = async (main, targetId) => {
         e.target.reset(); login.reset(); sync(); formOpen = false; toast("Source added, fetching…"); render();
       } catch (err) { fail(err); }
     } },
-      h("div", { class: "formgrid" }, field("Type", kind), field("Name", name), address, field("Priority", prio, "Lower is preferred. Default 100.")),
+      h("div", { class: "formgrid" }, field("Type", kind), field("Name", name), address, field("Priority", prio, "Lower numbers first")),
       login.grid,
       h("div", { class: "formactions" },
         h("button", { class: "primary", type: "submit", text: "Add source" }),
@@ -829,11 +842,11 @@ views.channels = async (main) => {
   const backdrop = h("div", { class: "lineup-backdrop", hidden: true, onclick: () => closePanel() });
   const split = h("div", { class: "lineup-split" }, rows, aside);
   const segWrap = h("div", { class: "seg", role: "group", "aria-label": "Show channels" });
-  const search = h("input", { type: "search", placeholder: "Search name, id or number", "aria-label": "Search My channels by name, id or number", value: epgState.q,
+  const search = h("input", { type: "search", placeholder: "Search name, id or number", "aria-label": "Search Selected channels by name, id or number", value: epgState.q,
     oninput: debounce((e) => { epgState.q = e.target.value; drawList(); }, 150) });
   const tools = h("div", { class: "filterbar" }, segWrap, h("div", { class: "searchbox" }, icon("search"), search));
-  const head = pageHead("My channels", btn("refresh", "Rebuild guide", { onclick: () => api("POST", "/epg/rebuild").then(() => toast("Rebuild queued")).catch(fail) }));
-  fill(main, head, loading("Loading your channels…")); // the full page appears with the first data
+  const head = pageHead("Selected channels", btn("refresh", "Rebuild guide", { onclick: () => api("POST", "/epg/rebuild").then(() => toast("Rebuild queued")).catch(fail) }));
+  fill(main, head, loading("Loading selected channels…")); // the full page appears with the first data
 
   // The saved guide choice against what the last build used: Off but still covered, or a
   // chosen id other than the covered one. Automatic cannot be told apart that way, so `saved`
@@ -864,12 +877,12 @@ views.channels = async (main) => {
       parts.push(`${fmtNum(st.programmes)} programmes`, `${fmtBytes(st.size_bytes)} (${fmtBytes(st.gz_size_bytes)} gz)`, `built ${fmtAgo(st.built_at)}`);
     }
     fill(top,
-      !d.has_sources ? banner("warn", "No guide sources configured. Add an XMLTV guide on the Sources page.") : null,
+      !d.has_sources ? banner("warn", "Add a guide in Sources or enable the provider’s guide.") : null,
       ...(d.feed_warnings || []).map((w) => banner("warn", w)),
       st.errors && Object.keys(st.errors).length ? banner("err", "Guide filtering errors: " + Object.values(st.errors).join("; ")) : null,
       ...(d.guide_sources || []).filter((s) => s.enabled && (!s.cached || s.error)).map((s) => banner(s.cached ? "warn" : "err",
-        s.cached ? `Guide source "${s.name}": last refresh failed (${s.error}); using the copy from ${fmtAgo(s.last_success)}.`
-          : `Guide source "${s.name}" has never been downloaded successfully${s.error ? `: ${s.error}` : " yet"}. It contributes nothing.`)),
+        s.cached ? `“${s.name}” failed to refresh. Using data from ${fmtAgo(s.last_success)}. ${s.error}`
+          : `No guide data yet for “${s.name}”. ${s.error || ""}`)),
       d.channels.length ? h("section", { class: "panel lineup-health", "aria-label": "Guide coverage" },
         h("div", { class: "big", text: `${matched} of ${d.channels.length} matched` }),
         h("div", { class: "muted small lineup-meta" }, ...parts.map((p) => h("span", { text: p })),
@@ -936,7 +949,7 @@ views.channels = async (main) => {
   async function setNumber(c, input) {
     const v = input.value.trim();
     if (v === String(c.number)) return;
-    if (!/^\d{1,4}$/.test(v) || Number(v) < 1) { input.value = String(c.number); return toast("Number must be a whole number from 1 to 9999.", 4000); }
+    if (!/^\d{1,4}$/.test(v) || Number(v) < 1) { input.value = String(c.number); return toast("Enter a whole number from 1 to 9999.", 4000); }
     input.dataset.busy = "1";
     try { await api("PUT", "/channel/number", { key: c.key, number: Number(v) }); }
     catch (e) { delete input.dataset.busy; input.value = String(c.number); return fail(e); }
@@ -959,7 +972,7 @@ views.channels = async (main) => {
     guideView = null; // the switch follows the saved choice again
     const row = data.channels.find((x) => x.key === c.key);
     if (row) { row.mapping = epg_id; row.mapping_source = null; }
-    toast("Saved. The guide rebuilds in a few seconds.");
+    toast("Saved. The guide will update shortly.");
     drawList();
     if (openKey === c.key) renderGuide(c, epg_id === null ? "auto" : epg_id === "" ? "off" : "chosen");
     load(true).catch(fail); // epg_pending now says a rebuild is queued
@@ -1016,22 +1029,22 @@ views.channels = async (main) => {
     // What the last build used is stale while a rebuild is due, so it is not shown then.
     const f0 = dg && dg.found[0];
     const ready = dg && dg.found.find((f) => f.usable); // listed with current programmes, not built in yet
-    const none = dg && !dg.candidates.length ? "The playlist gives this channel no guide id."
-      : ready ? `${ready.source} lists ${ready.epg_id}. It applies after the rebuild.`
-      : f0 ? `${f0.source} lists ${f0.epg_id} but has no current programmes.`
+    const none = dg && !dg.candidates.length ? "No guide ID in the playlist."
+      : ready ? `Found ${ready.epg_id} in ${ready.source}. Updates after the next guide rebuild.`
+      : f0 ? `No current programmes for ${f0.epg_id} in ${f0.source}.`
       : dg ? `No guide lists ${dg.candidates.join(", ")}.` : null;
     let body = null;
     if (view === "auto" && !pend) {
       body = [
         cov ? h("div", { class: "cand cur" }, h("div", { class: "main" },
-          h("div", { class: "muted small", text: "Matched by the playlist id" }), h("div", { class: "chname", text: cov.epg_id }), h("div", { class: "chid", text: cov.source }),
+          h("div", { class: "muted small", text: "Matched by playlist ID" }), h("div", { class: "chname", text: cov.epg_id }), h("div", { class: "chid", text: cov.source }),
           cov.now ? h("div", { class: "muted small", text: epgNow(cov.now) }) : null)) : none ? h("p", { class: "muted small", text: none }) : null,
         sugg.length ? h("div", {}, h("h4", { text: "Similar names" }), ...sugg.map((s, i) => candidate(s, c, i === 0))) : null,
       ];
     } else if (view === "chosen") {
       body = [
         mode === "chosen" ? h("div", { class: "cand cur" }, h("div", { class: "main" },
-          h("div", { class: "muted small", text: "Your choice" }), h("div", { class: "chname", text: c.mapping }),
+          h("div", { class: "muted small", text: "Manual match" }), h("div", { class: "chname", text: c.mapping }),
           c.mapping_source ? h("div", { class: "chid", text: c.mapping_source }) : null,
           !pend && cov && cov.now ? h("div", { class: "muted small", text: epgNow(cov.now) }) : null)) : null,
         h("div", {}, h("h4", { text: mode === "chosen" ? "Change" : "Search guides" }), h("div", { class: "searchbox" }, icon("search"), input), results),
@@ -1041,7 +1054,7 @@ views.channels = async (main) => {
       h("h3", { text: "Guide" }),
       seg,
       ...(body || []),
-      pend ? h("p", { class: "hint", text: "Applies after the rebuild" }) : null);
+      pend ? h("p", { class: "hint", text: "Applies after the guide updates" }) : null);
     if (focusMode) box.querySelector(`[data-mode="${focusMode}"]`)?.focus();
     if (view === "chosen") run();
   }
@@ -1077,7 +1090,7 @@ views.channels = async (main) => {
       const go = async () => {
         const v = input.value.trim();
         if (v === String(det.number)) return;
-        if (!/^\d{1,4}$/.test(v) || Number(v) < 1) return toast("Number must be a whole number from 1 to 9999.", 4000);
+        if (!/^\d{1,4}$/.test(v) || Number(v) < 1) return toast("Enter a whole number from 1 to 9999.", 4000);
         lock([input, ok], true);
         try { await api("PUT", "/channel/number", { key: c.key, number: Number(v) }); } catch (e) { lock([input, ok], false); return fail(e); }
         det.number = Number(v); c.number = det.number;
@@ -1123,9 +1136,9 @@ views.channels = async (main) => {
           last ? null : btn("x", null, { "aria-label": `Remove category ${v}`, title: "Remove", "data-i": String(i), onclick: () => remove(v, i) }))));
         input.disabled = full;
         if (full) input.value = "";
-        input.placeholder = full ? `${MAX_CATEGORIES} categories, the most` : "Type or pick a category";
+        input.placeholder = full ? `Limit of ${MAX_CATEGORIES} categories` : "Type or pick a category";
         useSource.hidden = !cats.own;
-        note.textContent = !cats.own && cats.list.length > MAX_CATEGORIES ? `Only the first ${MAX_CATEGORIES} are sent.` : "";
+        note.textContent = !cats.own && cats.list.length > MAX_CATEGORIES ? `The feed includes the first ${MAX_CATEGORIES} categories.` : "";
         note.hidden = !note.textContent;
         sync();
         if (focusAt !== undefined) {
@@ -1140,7 +1153,7 @@ views.channels = async (main) => {
         const v = input.value.trim();
         if (!v) return true;
         if (/[;|"]/.test(v)) { toast("A category cannot contain ; | or \".", 4000); return false; }
-        if (base().some((x) => foldCase(x) === foldCase(v))) { toast("This channel already has that category.", 4000); input.select(); return false; }
+        if (base().some((x) => foldCase(x) === foldCase(v))) { toast("Category already added.", 4000); input.select(); return false; }
         input.value = "";
         change([...base(), v], -1);
         return true;
@@ -1157,7 +1170,7 @@ views.channels = async (main) => {
 
       const save = btn(null, "Save", { class: "primary", id: "pn-save", onclick: async () => {
         const lv = logo.value.trim();
-        if (lv && lv !== savedLogo && !/^https:\/\//i.test(lv)) return toast("Logo must be an https:// URL.", 4000);
+        if (lv && lv !== savedLogo && !/^https:\/\//i.test(lv)) return toast("Enter a logo URL starting with https://", 4000);
         if (known && !add()) return; // a typed category is added first; an invalid one saves nothing
         const body = { key: c.key, name: name.value, logo: logo.value };
         if (known) body.categories = cats.own ? cats.list : null;
@@ -1217,15 +1230,15 @@ views.channels = async (main) => {
           h("div", { class: "info" }, h("div", { class: "src", text: s.stream_id ? label : s.source }),
             s.url ? h("div", { class: "chid one", title: s.url, text: s.url }) : null,
             s.directives.length ? h("div", { class: "chid one", title: s.directives.join("  "), text: s.directives.join("  ") }) : null,
-            s.url_repeat ? h("div", {}, state("none", "Same URL as an earlier stream, ignored by AIOStreams")) : null),
+            s.url_repeat ? h("div", {}, state("none", "AIOStreams skips this duplicate URL.")) : null),
           h("div", { class: "moves", role: "group", "aria-label": `Order of ${label}` },
             btn("up", null, { class: "icon", "data-sig": s.sig, "data-dir": "up", title: "Move up", "aria-label": `Move ${label} up`, disabled: i === 0, onclick: () => move(i, -1) }),
             btn("chevron", null, { class: "icon", "data-sig": s.sig, "data-dir": "down", title: "Move down", "aria-label": `Move ${label} down`, disabled: i === list.length - 1, onclick: () => move(i, 1) }))));
-        if (i === divider && i < list.length - 1) items.push(h("div", { class: "stream-divider", role: "note" }, icon("alert"), h("span", { text: `AIOStreams uses only the first ${MAX_STREAMS} streams. The ones below are not offered.` })));
+        if (i === divider && i < list.length - 1) items.push(h("div", { class: "stream-divider", role: "note" }, icon("alert"), h("span", { text: `AIOStreams offers up to ${MAX_STREAMS} streams. Streams below this line won’t appear.` })));
       });
       fill(streams,
         h("h3", { text: "Streams" }),
-        h("p", { class: "hint", text: list.length ? "Sent in this order." : "No stream from an enabled playlist." }),
+        h("p", { class: "hint", text: list.length ? "Feed order" : "No streams from enabled sources." }),
         h("div", { class: "stream-list" }, ...items),
         det.streams_edited ? h("div", {}, btn(null, "Use source order", { onclick: () => send(null, "Using the source order") })) : null);
       if (focus) {
@@ -1237,9 +1250,9 @@ views.channels = async (main) => {
 
     function renderFoot() {
       return h("div", { class: "pn-foot" }, btn("trash", "Remove channel", { class: "danger", onclick: async () => {
-        if (!confirm(`Remove “${det.name || c.name}”? Its number and stream choices are forgotten.`)) return;
+        if (!confirm(`Remove “${det.name || c.name}”? This clears its number and stream preferences.`)) return;
         try { await api("POST", "/selection", { deselect: [c.key] }); } catch (e) { return fail(e); }
-        toast("Removed from My channels");
+        toast("Removed from Selected channels");
         closePanel(true);
         await refresh();
         (rows.querySelector("button.lopen") || search).focus(); // the removed row is gone
@@ -1253,7 +1266,7 @@ views.channels = async (main) => {
         h("div", { class: "pn-head" },
           h("div", { class: "who" }, title, h("div", { class: "chid", text: c.out_id || c.tvg_id })),
           btn("x", null, { class: "quiet", "aria-label": "Close", onclick: () => closePanel() })),
-        live ? null : h("p", { class: "banner-line" }, state("warn", "Missing from all enabled sources. Kept selected, returns automatically.")),
+        live ? null : h("p", { class: "banner-line" }, state("warn", "Still selected. Returns when a source lists it again.")),
         num, edit, live ? streams : null, live ? guide : null, renderFoot());
       if (live) renderGuide(c);
     }
@@ -1400,7 +1413,7 @@ function backupPanel(main) {
     const mine = ++latest;
     review.hidden = true; // the earlier file can no longer be confirmed
     fill(review);
-    if (file.size > MAX_BACKUP_BYTES) return showReview(null, "This file is larger than 12 MiB, so it is not a backup.");
+    if (file.size > MAX_BACKUP_BYTES) return showReview(null, "Choose a backup file up to 12 MiB.");
     try {
       const text = await file.text();
       const summary = await api("POST", "/backup/import?check=1", undefined, text);
@@ -1440,7 +1453,7 @@ function backupPanel(main) {
       h("dl", { class: "envlist" },
         ...[["Sources", n.sources], ["Channels", n.channels], ["Guide mappings", n.guide_mappings], ["Settings", n.settings]]
           .map(([k, v]) => h("div", { class: "row" }, h("dt", { text: k }), h("dd", { class: "num", text: fmtNum(v) })))),
-      noteLine("Importing replaces all current sources, channels and settings. A refresh of all enabled sources starts right after."),
+      noteLine("This replaces all sources, channels, guide mappings and settings. Enabled sources refresh automatically."),
       message,
       h("div", { class: "actions" }, replace, cancel));
     review.hidden = false;
@@ -1448,8 +1461,8 @@ function backupPanel(main) {
   }
   return h("div", {}, h("h2", { text: "Backup" }),
     h("div", { class: "panel pad backup" },
-      h("p", { text: "Save your sources, channels, guide mappings and settings as one file, or restore them from one." }),
-      noteLine("The file contains your source URLs and provider logins. Keep it private."),
+      h("p", { text: "Back up or restore sources, channels, guide mappings and settings." }),
+      noteLine("Keep backups private. They include source URLs and provider passwords."),
       h("div", { class: "actions" },
         h("a", { class: "btn", href: "/api/backup", download: "" }, icon("download"), h("span", { text: "Export backup" })),
         btn("upload", "Import backup…", { type: "button", onclick: () => picker.click() }),
@@ -1489,11 +1502,11 @@ views.settings = async (main) => {
         } catch (err) { fail(err); }
       } },
         h("div", { class: "settings" },
-          field("EPG days ahead", f.epg_days, "Programmes starting later are dropped. 0 sets no limit ahead.", "f-days"),
-          field("EPG hours of history", f.epg_past_hours, "Programmes that ended longer ago are dropped.", "f-past"),
-          check("Look up language metadata", f.enrich_languages, "Reads channel languages from the iptv-org API (feeds.json) for filtering and tvg-language."),
+          field("EPG days ahead", f.epg_days, "Set to 0 to include all future programmes", "f-days"),
+          field("EPG hours of history", f.epg_past_hours, "Keep programmes that ended within this many hours", "f-past"),
+          check("Look up language metadata", f.enrich_languages, "Use iptv-org language data for filters and the playlist’s tvg-language field."),
           field("Metadata URL", f.metadata_url, null, "f-meta"),
-          check("Advertise guide in playlist", f.playlist_epg_header, env.public_url ? "Adds x-tvg-url to the playlist header. Only needed by players that discover guides from the playlist." : "Requires PUBLIC_URL to be set."),
+          check("Advertise guide in playlist", f.playlist_epg_header, env.public_url ? "Add the guide URL so compatible players can find it automatically." : "Set PUBLIC_URL to enable guide discovery"),
           h("div", {}, h("button", { class: "primary", type: "submit", text: "Save settings" })))),
       backupPanel(main),
       h("div", {}, h("h2", { text: "Environment" }),

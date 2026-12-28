@@ -19,7 +19,7 @@ download or transcode streams, and does not get around DRM, subscriptions or geo
 Success criteria:
 
 - With both feed URLs added to AIOStreams' M3U addon, every selected channel shows up through
-  AIOStreams with its alternatives grouped. Channels that My channels shows as matched have
+  AIOStreams with its alternatives grouped. Channels that Selected channels shows as matched have
   now/next guide data. A selection change updates AIOLineup's own feeds within about 10 minutes;
   AIOStreams shows it, without reinstalling the addon, when its own cache (by default 6 h for the
   lineup, 12 h for the guide) runs out. Both feeds stay within the addon's size limits.
@@ -41,7 +41,7 @@ Success criteria:
 
 ## Capabilities and Constraints
 
-- Areas: Overview (feed URLs, status), My channels, Add channels, Sources, Settings.
+- Areas: Overview (feed URLs, status), Selected channels, Add channels, Sources, Settings.
 - Hard constraints: 256 MiB container, feeds under the M3U addon's limits, single admin
   login, strict CSP, English UI, dark theme only (no light theme).
 - Terminology: source, channel, stream (alternative), selection, guide/EPG, mapping, feed.

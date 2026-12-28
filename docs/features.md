@@ -48,10 +48,10 @@ The README gives the overview. This page lists the exact rules the service follo
   filters by source, category, country, language, selection and guide coverage, can select or
   deselect everything a filter matches (up to 2000 at once), and shows the number of each selected channel that a
   playlist still has.
-* The My channels page lists the selected channels by number. A row's number is a field (type,
+* The Selected channels page lists the selected channels by number. A row's number is a field (type,
   Enter, the list re-sorts); a click on the row opens a panel with the number, own name and
   logo, category, streams (order, on/off, a divider after the 8th stream AIOStreams offers)
-  and the guide match, plus Remove from My channels.
+  and the guide match, plus Remove from Selected channels.
 * Every selected channel has a number from 1 to 9999 that sets its place in the feed. A newly
   selected channel goes to the end (highest number + 1); selecting everything a filter matches
   adds them in name order. Numbers can have gaps, a number already in use is refused ("Number 1
@@ -101,13 +101,13 @@ The README gives the overview. This page lists the exact rules the service follo
   Ids are compared ignoring case and accents, and leftover
   character references are decoded, so `TéléQuébec.ca` and a double-escaped
   `T&#xE9;l&#xE9;Qu&#xE9;bec.ca` both match `TeleQuebec.ca@SD`.
-* **Manual mappings** cover everything else. A channel's panel on My channels searches the
+* **Manual mappings** cover everything else. A channel's panel on Selected channels searches the
   guides' channel lists by id or display name, ignoring accents. A mapped id is the only id tried.
 * **One guide per channel.** Guides are tried in this order: the one a manual mapping was picked
   from, the guide of the channel's own Xtream provider, then the enabled guides by priority;
   within a guide, the full id comes first. The channel takes its programmes from the first guide
   with at least one programme for it inside the output window. Guides are never merged into overlapping schedules.
-* **Coverage report.** My channels (filter "Needs guide") marks a channel that still needs a guide as
+* **Coverage report.** Selected channels (filter "Needs guide") marks a channel that still needs a guide as
   "Not found", "No current data", waiting for a rebuild, or with its number of suggested matches,
   and the channel's panel says what the guides list for it. It warns when a guide failed to
   download; Sources shows each guide's channel count. Guide channels with a similar name are

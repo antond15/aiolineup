@@ -31,7 +31,7 @@ downloaded or transcoded, and nothing tries to get around DRM, subscriptions or 
 * **Alternatives kept together.** The same channel from several sources or URLs becomes one
   channel with several streams. Similar names are never merged by guesswork.
 * **Guide matching.** Each channel gets its programmes from one guide, matched by id, with
-  manual mappings and suggestions for the rest. The My channels page explains why a channel
+  manual mappings and suggestions for the rest. The Selected channels page explains why a channel
   has no guide data.
 * **Small output.** The guide keeps only your channels and a configurable time window, and is
   served gzipped to clients that accept it.
@@ -68,7 +68,7 @@ Open http://localhost:8080 and sign in as `admin`. Then:
 1. **Sources:** add one or more M3U playlists or Xtream providers, and optionally XMLTV guides.
    A new install starts with no sources (see [Finding sources](#finding-sources)).
 2. **Add channels:** search their channels and select the ones you want.
-3. **My channels:** put them in order, check guide coverage (filter "Needs guide") and map any
+3. **Selected channels:** put them in order, check guide coverage (filter "Needs guide") and map any
    channel that was not matched automatically, in its panel.
 4. **Overview:** copy the feed URLs into your player.
 
@@ -181,7 +181,7 @@ passwords.
   publicly available channels by country, category and language. Any other standard M3U URL works too.
 * **Guides:** use any XMLTV guide whose channel ids match the ids in your playlists. Guides
   built for iptv-org ids match those playlists best. Channels that still don't match can be
-  mapped by hand in a channel's panel on My channels.
+  mapped by hand in a channel's panel on Selected channels.
 
 When language lookup is on, the app also reads iptv-org's public channel database to fill in
 missing languages. You can turn this off in **Settings**.
