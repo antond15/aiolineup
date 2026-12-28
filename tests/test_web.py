@@ -426,6 +426,39 @@ class WebTests(WebCase):
         )
         self.assertEqual(stderr.getvalue(), "")
 
+    def test_request_line_and_header_limits_use_generic_errors(self):
+        marker = b"synthetic%2Fsecret"
+        oversized = marker + b"x" * 65536
+        stderr = io.StringIO()
+        with self.assertLogs("aiolineup.http", "DEBUG") as logs, contextlib.redirect_stderr(stderr):
+            for request, status, reason in (
+                (b"GET /" + oversized + b" HTTP/1.1\r\n\r\n", 414, "URI Too Long"),
+                (
+                    b"GET /feed/fake-token/playlist.m3u HTTP/1.1\r\nX-Test: "
+                    + oversized
+                    + b"\r\n\r\n",
+                    431,
+                    "Request Header Fields Too Large",
+                ),
+            ):
+                with socket.create_connection(("127.0.0.1", self.port), timeout=5) as conn:
+                    conn.sendall(request)
+                    response = http.client.HTTPResponse(conn)
+                    response.begin()
+                    self.assertEqual((response.status, response.reason), (status, reason))
+                    self.assertEqual(response.getheader("Connection"), "close")
+                    body = response.read()
+                    self.assertNotIn(marker, body)
+                    self.assertNotIn(b"got more than", body)
+        self.assertEqual(
+            logs.output,
+            [
+                "INFO:aiolineup.http:127.0.0.1 - - 414",
+                "INFO:aiolineup.http:127.0.0.1 GET /feed/***/playlist.m3u 431",
+            ],
+        )
+        self.assertEqual(stderr.getvalue(), "")
+
     def test_request_and_server_failures_never_format_exceptions(self):
         marker = "synthetic-server%2Fsecret"
         error = OSError(errno.ENOSPC, marker, marker)

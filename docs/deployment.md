@@ -64,15 +64,14 @@ AIOStreams and players may also record feed or direct playback URLs.
    for AIOLineup's host and aliases, HTTPS routes, HTTP redirect routes, and fallback or error
    handlers. Check the proxy's runtime log level and every output that receives its logs.
    [Coolify proxy overview](https://coolify.io/docs/core/networking/proxy/overview)
-2. **Traefik.** Where the installed version supports router-level access log settings
-   (see the v3.6 example), set
+2. **Traefik.** On versions that support router-level access log settings (v3.3 and later), set
    `traefik.http.routers.<actual-router-name>.observability.accessLogs=false` on each
    applicable Docker router. For a file-provider router, use `observability.accessLogs: false`
    inside that router. Use the existing router names from Coolify's generated configuration so
    the setting applies to the actual routes. Include separate HTTP redirect routers, if present.
    An entry-point redirect can use an internal router, so check the installed version's
    `accessLog.addInternals` setting and test that path separately. Keep the shared access-log
-   configuration for other apps. [Traefik v3.6 router observability](https://doc.traefik.io/traefik/v3.6/reference/routing-configuration/http/routing/observability/)
+   configuration for other apps. [Traefik v3.3 router observability](https://doc.traefik.io/traefik/v3.3/reference/routing-configuration/http/router/observability/)
 3. **Caddy.** For a dedicated AIOLineup site, remove any site-specific `log` directive that
    enables access logging there, for example a resource label such as `caddy_0.log.output`.
    If a shared logger covers the site, use a host-scoped `log_skip` in the matching site or
