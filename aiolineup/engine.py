@@ -1474,7 +1474,7 @@ class Engine:
         else:
             self.request_epg()
         self.current_job = None  # the initial builds above leave their label behind
-        self._thread = threading.Thread(target=self._run, name="worker", daemon=True)
+        self._thread = threading.Thread(target=self._run_worker, name="worker", daemon=True)
         self._thread.start()
 
     @staticmethod
@@ -1569,6 +1569,12 @@ class Engine:
                 "playlist": self._pending_playlist,
                 "epg_at": self._pending_epg_at,
             }
+
+    def _run_worker(self) -> None:
+        try:
+            self._run()
+        except Exception as exc:  # noqa: BLE001 - prevent a raw thread traceback on stderr
+            log.error("worker stopped: %s", failure_reason(exc))
 
     def _run(self) -> None:
         while True:

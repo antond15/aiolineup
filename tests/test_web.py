@@ -402,9 +402,23 @@ class WebTests(WebCase):
             self.assertEqual(resp.status, 501)
             self.assertEqual(resp.reason, "Not Implemented")
             self.assertNotIn(marker.encode(), body)
+            for version, status in (("bad-version", 400), ("HTTP/9.9", 505)):
+                with socket.create_connection(("127.0.0.1", self.port), timeout=5) as conn:
+                    conn.sendall(f"GET /{marker} {version}\r\n\r\n".encode())
+                    bad = http.client.HTTPResponse(conn)
+                    bad.begin()
+                    self.assertEqual(bad.status, status)
+                    self.assertEqual(bad.getheader("Connection"), "close")
+                    self.assertNotIn(marker.encode(), bad.read())
         self.assertEqual(
             [record.getMessage() for record in logs.records],
-            ["127.0.0.1 GET /health 200", "127.0.0.1 - - 400", "127.0.0.1 - /health 501"],
+            [
+                "127.0.0.1 GET /health 200",
+                "127.0.0.1 - - 400",
+                "127.0.0.1 - /health 501",
+                "127.0.0.1 - - 400",
+                "127.0.0.1 - - 505",
+            ],
         )
         self.assertEqual(stderr.getvalue(), "")
 

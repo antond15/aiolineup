@@ -1,3 +1,4 @@
+import contextlib
 import errno
 import functools
 import io
@@ -2268,6 +2269,24 @@ class XtreamTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_schedule_failure_uses_safe_log_instead_of_thread_traceback(self):
+        env = TempEnv()
+        self.addCleanup(env.close)
+        engine = env.engine
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                engine, "_next_scheduled", side_effect=sqlite3.Error("synthetic-key")
+            ),
+            self.assertLogs("aiolineup", "DEBUG") as logs,
+            contextlib.redirect_stderr(stderr),
+        ):
+            engine.start()
+            engine._thread.join(3)
+            self.assertFalse(engine._thread.is_alive())
+        self.assertIn("ERROR:aiolineup:worker stopped: database", logs.output)
+        self.assertEqual(stderr.getvalue(), "")
+
     def test_requests_coalesce_and_run_serially(self):
         env = TempEnv()
         try:

@@ -263,6 +263,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_error(self, code, message=None, explain=None):
         # The stdlib supplies request fragments and exception messages in these fields.
+        # Parsing can fail before the version is set, leaving the HTTP/0.9 default.
+        if self.request_version == "HTTP/0.9":
+            self.request_version = self.protocol_version
         super().send_error(code)
 
     def log_request(self, code="-", size="-"):
