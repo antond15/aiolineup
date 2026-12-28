@@ -13,6 +13,12 @@ The README gives the overview. This page lists the exact rules the service follo
 
 ## Xtream providers
 
+* Sources shows channel and guide status and counts side by side, channels first. A dash
+  replaces the guide status and count when the guide is off. HTTP addresses carry a
+  warning because the login travels unencrypted.
+* Only admin sign-in offers 1Password autofill. Other fields, including the provider
+  username and password, ask 1Password to skip them.
+
 * A provider is added with its server address, username and password. A pasted `player_api.php`,
   `get.php` or `xmltv.php` address fills the login by itself. The password is never shown again.
 * Live TV only. Each channel of a provider is its own channel, named as the provider names it,
