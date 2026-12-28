@@ -47,7 +47,7 @@ default 8080.
 ## Logs
 
 AIOLineup writes application logs to the container's standard streams. At `LOG_LEVEL=INFO`
-(the default), each HTTP response records the socket peer IP, method, fixed route label and
+(the default), each final HTTP response records the socket peer IP, method, fixed route label and
 status. The peer may be the proxy. Recognized feed paths use `/feed/***/` and the feed filename.
 Unknown fields use `-`. Request and worker diagnostics use fixed messages, source IDs when
 available, and failure categories, even at `DEBUG`. Admin status can still include upstream error
@@ -66,7 +66,7 @@ AIOStreams and players may also record feed or direct playback URLs.
    [Coolify proxy overview](https://coolify.io/docs/core/networking/proxy/overview)
 2. **Traefik.** Where the installed version supports router-level access log settings
    (see the v3.6 example), set
-   `traefik.http.routers.<actual-router-name>.observability.accesslogs=false` on each
+   `traefik.http.routers.<actual-router-name>.observability.accessLogs=false` on each
    applicable Docker router. For a file-provider router, use `observability.accessLogs: false`
    inside that router. Use the existing router names from Coolify's generated configuration so
    the setting applies to the actual routes. Include separate HTTP redirect routers, if present.
@@ -87,7 +87,8 @@ Verify in an isolated proxy and app setup with synthetic data before relying on 
 Use a unique fake feed token and query marker, and check both raw and percent-encoded forms.
 Exercise successful and refused feeds, HTTP redirects, HTTPS, malformed requests and
 proxy-generated errors. Check the application output separately from proxy access logs,
-proxy error and debug output, and downstream collectors. As positive controls, confirm
+proxy error and debug output, and downstream collectors. Check the runtime log level used in
+production as well as any debug logging you intend to use. As positive controls, confirm
 AIOLineup emits its fixed route and status and that an unrelated route with access logging
 enabled still reaches the expected proxy sink. Check response statuses too, so a dropped
 request cannot pass the test. Treat unsupported settings, untested outputs and routes that
