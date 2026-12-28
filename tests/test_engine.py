@@ -2284,7 +2284,7 @@ class WorkerTests(unittest.TestCase):
             engine.start()
             engine._thread.join(3)
             self.assertFalse(engine._thread.is_alive())
-        self.assertIn("ERROR:aiolineup:worker stopped: database", logs.output)
+        self.assertEqual(logs.output, ["ERROR:aiolineup:worker stopped: database"])
         self.assertEqual(stderr.getvalue(), "")
 
     def test_requests_coalesce_and_run_serially(self):

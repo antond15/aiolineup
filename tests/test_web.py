@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import socket
+import ssl
 import threading
 import time
 import unittest
@@ -402,12 +403,15 @@ class WebTests(WebCase):
             self.assertEqual(resp.status, 501)
             self.assertEqual(resp.reason, "Not Implemented")
             self.assertNotIn(marker.encode(), body)
-            for version, status in (("bad-version", 400), ("HTTP/9.9", 505)):
+            for version, status, reason in (
+                (f"bad-{marker}", 400, "Bad Request"),
+                ("HTTP/9.9", 505, "HTTP Version Not Supported"),
+            ):
                 with socket.create_connection(("127.0.0.1", self.port), timeout=5) as conn:
                     conn.sendall(f"GET /{marker} {version}\r\n\r\n".encode())
                     bad = http.client.HTTPResponse(conn)
                     bad.begin()
-                    self.assertEqual(bad.status, status)
+                    self.assertEqual((bad.status, bad.reason), (status, reason))
                     self.assertEqual(bad.getheader("Connection"), "close")
                     self.assertNotIn(marker.encode(), bad.read())
         self.assertEqual(
@@ -442,6 +446,15 @@ class WebTests(WebCase):
         self.assertIn("request failed", output)
         self.assertIn("HTTP connection failed", output)
         self.assertIn("I/O (ENOSPC)", output)
+
+    def test_connection_errors_with_non_posix_codes_use_generic_io(self):
+        for error in (
+            socket.gaierror(errno.EPERM, "synthetic-dns"),
+            socket.herror(errno.EPERM, "synthetic-dns"),
+            ssl.SSLError(ssl.SSL_ERROR_SSL, "synthetic-tls"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(web.failure_reason(error), "I/O")
 
     def test_idle_keep_alive_timeout_does_not_repeat_the_previous_route(self):
         error = TimeoutError("synthetic-timeout%2Fsecret")
