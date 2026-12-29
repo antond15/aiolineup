@@ -1598,7 +1598,7 @@ views.settings = async (main) => {
       } },
         h("div", { class: "settings" },
           field("EPG days ahead", f.epg_days, "Set to 0 to include all future programmes", "f-days"),
-          field("EPG hours of history", f.epg_past_hours, "Keep programmes that ended within this many hours", "f-past"),
+          field("EPG hours of history", f.epg_past_hours, "Keep programmes that ended within this many hours. Channels with catch-up keep more, up to 30 days.", "f-past"),
           check("Look up language metadata", f.enrich_languages, "Use iptv-org language data for filters and the playlist’s tvg-language field."),
           field("Metadata URL", f.metadata_url, null, "f-meta"),
           check("Advertise guide in playlist", f.playlist_epg_header, env.public_url ? "Add the guide URL so compatible players can find it automatically." : "Set PUBLIC_URL to enable guide discovery"),

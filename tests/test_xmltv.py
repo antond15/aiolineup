@@ -391,6 +391,120 @@ class AssembleTests(unittest.TestCase):
         self.assertIsNone(xmltv.parse_time(None))
 
 
+class HistoryTests(unittest.TestCase):
+    NOW = calendar.timegm((2026, 6, 30, 12, 0, 0))
+    HOUR, DAY = 3600, 86400
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def stamp(self, ago):
+        return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(self.NOW - ago))
+
+    def prog(self, ago, title, length=3600):
+        return (self.stamp(ago), self.stamp(ago - length), title)
+
+    def build(self, progs, days, limits=(10**6, 10**9), window_hours=6, targets=("a", "b")):
+        """One guide id feeding `targets`; `days` maps a target to its archive days."""
+        frag = self.dir / "f.xml"
+        frag.write_text(guide({"g": progs}))
+        history = None
+        if days is not None:
+            history = xmltv.History(
+                {k: self.NOW - v * self.DAY for k, v in days.items()}, self.NOW, *limits
+            )
+        stats = xmltv.assemble(
+            [(1, frag)],
+            {(1, "g"): list(targets)},
+            [xmltv.OutputChannel(t, t.upper()) for t in targets],
+            self.dir / "e.xml",
+            self.dir / "e.xml.gz",
+            not_before=self.NOW - window_hours * self.HOUR,
+            not_after=None,
+            history=history,
+        )
+        self.assertFalse(list(self.dir.glob("*.tmp")))
+        root = ET.parse(self.dir / "e.xml").getroot()
+        out = [(p.get("channel"), p.findtext("title")) for p in root.findall("programme")]
+        return stats, out
+
+    def test_each_channel_on_one_guide_id_keeps_its_own_days(self):
+        progs = [
+            self.prog(80 * self.HOUR, "three"),
+            self.prog(30 * self.HOUR, "one"),
+            self.prog(-self.HOUR, "next"),
+        ]
+        stats, out = self.build(progs, {"a": 1 + 1, "b": 4})
+        self.assertEqual(
+            out, [("a", "next"), ("b", "next"), ("a", "one"), ("b", "one"), ("b", "three")]
+        )
+        self.assertEqual(stats.programmes, 5)
+        self.assertEqual(stats.per_channel, {"a": 2, "b": 3})
+        self.assertFalse(stats.history_cut)
+
+    def test_output_without_archive_channels_is_unchanged(self):
+        progs = [self.prog(80 * self.HOUR, "old"), self.prog(-self.HOUR, "next")]
+        plain, _ = self.build(progs, None)
+        before = (self.dir / "e.xml").read_bytes()
+        stats, _ = self.build(progs, {})
+        self.assertEqual((self.dir / "e.xml").read_bytes(), before)
+        self.assertEqual(stats, plain)
+
+    def test_the_newest_days_are_kept_at_the_programme_limit(self):
+        # Three per day of age and per channel, listed oldest first.
+        progs = [
+            self.prog(d * self.DAY + h * self.HOUR, f"d{d}h{h}")
+            for d in (3, 2, 1)
+            for h in (7, 3, 1)
+        ]
+        stats, out = self.build(progs, {"a": 30, "b": 30}, limits=(13, 10**9), window_hours=0)
+        titles = {t for _, t in out}
+        self.assertEqual(titles, {f"d{d}h{h}" for d in (1, 2) for h in (1, 3, 7)})
+        self.assertEqual(len(out), 12)
+        self.assertEqual([t[:2] for _, t in out], ["d1"] * 6 + ["d2"] * 6)  # newest day first
+        self.assertTrue(stats.history_cut)
+
+    def test_the_newest_days_are_kept_at_the_size_limit(self):
+        progs = [self.prog(d * self.DAY + self.HOUR, f"d{d}") for d in (3, 2, 1)]
+        full, _ = self.build(progs, {"a": 30}, targets=("a",))
+        self.assertFalse(full.history_cut)
+        stats, out = self.build(progs, {"a": 30}, limits=(100, full.size_bytes - 1), targets=("a",))
+        self.assertEqual(out, [("a", "d1"), ("a", "d2")])
+        self.assertLess(stats.size_bytes, full.size_bytes)
+        self.assertTrue(stats.history_cut)
+        stats, out = self.build(progs, {"a": 30}, limits=(100, full.size_bytes), targets=("a",))
+        self.assertEqual(len(out), 3)
+        self.assertFalse(stats.history_cut)
+
+    def test_a_day_past_a_limit_by_itself_ends_the_history(self):
+        progs = [self.prog(2 * self.DAY + h * self.HOUR, f"big{h}") for h in range(1, 4)]
+        progs += [self.prog(3 * self.DAY, "older"), self.prog(self.DAY, "newer")]
+        stats, out = self.build(progs, {"a": 30}, limits=(2, 10**9), targets=("a",))
+        self.assertEqual(out, [("a", "newer")])
+        self.assertTrue(stats.history_cut)
+
+    def test_one_start_in_window_and_history_is_written_once(self):
+        start = self.stamp(10 * self.HOUR)
+        short = (start, self.stamp(9 * self.HOUR), "short")  # ended before the window
+        long = (start, self.stamp(self.HOUR), "long")  # still inside it
+        for progs in ([short, long], [long, short]):
+            stats, out = self.build(progs, {"a": 2}, targets=("a",))
+            self.assertEqual(out, [("a", "long")])
+            self.assertEqual((stats.programmes, stats.duplicates), (1, 1))
+            self.assertEqual(stats.per_channel, {"a": 1})
+
+    def test_repeats_within_history_are_dropped(self):
+        stats, out = self.build(
+            [self.prog(self.DAY, "one"), self.prog(self.DAY, "again")], {"a": 2}, targets=("a",)
+        )
+        self.assertEqual(out, [("a", "one")])
+        self.assertEqual(stats.duplicates, 1)
+
+
 class MemoryTests(unittest.TestCase):
     """Peak memory must not grow with guide size (guards against tree-building regressions)."""
 

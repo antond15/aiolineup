@@ -169,6 +169,13 @@ selected channel also queues the guide (15 s debounce).
   (lowercase, whitespace and `_` as one space) gets `display-name` `<name> (<id>)`, so a channel
   without programmes never takes a namesake's through the name fallback. The UI warns when a feed
   passes an AIOStreams limit.
+  Past programmes: a channel with catch-up keeps the longer of `epg_past_hours` and its archive
+  days (`Engine.archive_days`: highest among switched-on streams, at most 30). Those that ended
+  before the normal window go to one temp file per day of age (`xmltv._Day`), each with its own
+  duplicate set, and are appended after all other programmes, newest day first, while the guide
+  stays within 200 000 programmes and 128 MB. Guide choice and coverage use the normal window.
+  Assembling 199 500 programmes with the history cut peaked at 63 MiB (2026-12-29,
+  `measure_memory.py`, synthetic guide, 500 channels).
 - A failed fetch keeps the last good data and is shown per source. A failed build keeps the old
   files, except that where no hard link could be made a failed gzip swap keeps the new plain
   guide and removes the gzip copy.

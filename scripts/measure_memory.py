@@ -9,7 +9,8 @@
 A .json file holding an array is an Xtream `get_live_streams` answer: it runs the channel refresh
 of an xtream source on a local copy. A backup (.json) runs the import the server runs (parse,
 check, apply) into a throwaway database, then an export. An XMLTV guide runs the scan the server
-runs; a playlist (.m3u, .m3u8, optionally .gz) runs the whole M3U refresh (download from a local
+runs, then builds the output guide for the given ids with 30 days of catch-up history; a playlist
+(.m3u, .m3u8, optionally .gz) runs the whole M3U refresh (download from a local
 copy, parse, insert) into a throwaway database.
 """
 
@@ -25,6 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from aiolineup import xmltv  # noqa: E402
+from aiolineup.engine import AIOSTREAMS_GUIDE_BYTES, AIOSTREAMS_PROGRAMMES  # noqa: E402
 
 
 def rss_mib() -> float:
@@ -171,7 +173,26 @@ def main() -> None:
         with open(sched, encoding="utf-8") as fh:
             sched_lines = sum(1 for _ in fh)
         sched_bytes = sched.stat().st_size
-    elapsed = time.monotonic() - started
+        elapsed = time.monotonic() - started
+        scan_peak = rss_mib()
+        now = int(time.time())
+        started = time.monotonic()
+        built = xmltv.assemble(
+            [(1, Path(tmp) / "fragment.xml")],
+            {(1, i): [i] for i in wanted},
+            [xmltv.OutputChannel(i, i) for i in sorted(wanted)],
+            Path(tmp) / "epg.xml",
+            Path(tmp) / "epg.xml.gz",
+            not_before=now - 6 * 3600,
+            not_after=None,
+            history=xmltv.History(
+                {i: now - 30 * 86400 for i in wanted},
+                now,
+                AIOSTREAMS_PROGRAMMES,
+                AIOSTREAMS_GUIDE_BYTES,
+            ),
+        )
+        assemble_time = time.monotonic() - started
     print(f"guide:            {guide} ({guide.stat().st_size / 2**20:.1f} MiB on disk)")
     print(f"decompressed:     {result.decompressed_bytes / 2**20:.1f} MiB")
     print(f"channels indexed: {len(result.index)}")
@@ -180,7 +201,12 @@ def main() -> None:
     )
     print(f"schedule (48 h):  {sched_lines} programmes, {sched_bytes / 2**20:.1f} MiB as text")
     print(f"time:             {elapsed:.1f} s")
-    print(f"peak RSS:         {rss_mib():.1f} MiB (interpreter baseline {before:.1f} MiB)")
+    print(f"peak RSS:         {scan_peak:.1f} MiB (interpreter baseline {before:.1f} MiB)")
+    print(
+        f"output guide:     {built.programmes} programmes, {built.size_bytes / 2**20:.1f} MiB"
+        f" (history cut: {built.history_cut}), {assemble_time:.1f} s"
+    )
+    print(f"peak RSS:         {rss_mib():.1f} MiB after assemble")
 
 
 if __name__ == "__main__":

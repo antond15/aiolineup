@@ -124,6 +124,13 @@ The README gives the overview. This page lists the exact rules the service follo
 * Channel ids in the guide are rewritten to the playlist's `tvg-id`, so clients match them
   exactly.
 * Duplicate programmes are dropped. The window (days ahead, hours back) is set in Settings.
+* **Channels with catch-up** keep more of the past: as many days as their longest archive among
+  the switched-on streams, at most 30. M3U entries say it with `catchup-days`, `timeshift` or
+  `tvg-rec` (a catch-up type alone means 5 days); an Xtream provider's archive counts only with
+  `PUBLIC_URL` set. Past programmes are the ones the guide still lists, and nothing is saved across
+  refreshes. A guide that only has old programmes for a channel is not picked for it.
+* When the older programmes would take the guide past AIOStreams' limits, whole days are left out,
+  oldest first and for every channel alike, and the UI says so.
 * When only the selection changes, the guide is rebuilt from the cached copy after a 15 s pause
   that collects further changes, or at once if a selected channel's exported id changed. Nothing
   is downloaded again.

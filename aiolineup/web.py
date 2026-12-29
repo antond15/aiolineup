@@ -701,7 +701,7 @@ class Handler(BaseHTTPRequestHandler):
                 "epg": {
                     k: v
                     for k, v in epg.items()
-                    if k not in ("channels", "duplicates", "outside_window")
+                    if k not in ("channels", "duplicates", "outside_window", "history_cut")
                 },
                 "feed_warnings": feed_warnings(playlist, epg),
                 "feeds": self.app.feed_urls(
@@ -1189,7 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
                 "stats": {
                     k: v
                     for k, v in stats.items()
-                    if k not in ("channels", "duplicates", "outside_window")
+                    if k not in ("channels", "duplicates", "outside_window", "history_cut")
                 },
                 "has_sources": bool(guide_sources),
                 "guide_sources": guide_sources,

@@ -98,6 +98,38 @@ class IdentityTests(unittest.TestCase):
         )
 
 
+class ArchiveDaysTests(unittest.TestCase):
+    def test_first_positive_number_in_attribute_order_of_preference(self):
+        for attrs, days in (
+            ({"catchup-days": "7", "timeshift": "3"}, 7),
+            ({"timeshift": "3", "tvg-rec": "9"}, 3),
+            ({"tvg-rec": "2"}, 2),
+            ({"CatchUp-Days": " 4 "}, 4),
+            ({"catchup-days": "2.9"}, 2),
+            ({"catchup-days": "0", "timeshift": "3"}, 3),
+            ({"catchup-days": "-4", "tvg-rec": "1"}, 1),
+            ({"catchup-days": "a week", "timeshift": "nan", "tvg-rec": "6"}, 6),
+            ({"catchup-days": "inf"}, 0),
+            ({"catchup-days": "0.5"}, 0),
+            ({"catchup-days": "400"}, 400),
+            ({}, 0),
+        ):
+            self.assertEqual(m3u.archive_days(attrs), days, attrs)
+
+    def test_a_catch_up_type_without_a_number_means_five_days(self):
+        kinds = "default append shift timeshift flussonic flussonic-hls flussonic-ts fs xc"
+        for kind in kinds.split():
+            self.assertEqual(m3u.archive_days({"catchup": kind}), 5, kind)
+            self.assertEqual(m3u.archive_days({"Catchup-Type": kind.upper()}), 5, kind)
+        self.assertEqual(m3u.archive_days({"catchup": "default", "catchup-days": "2"}), 2)
+        for attrs in (
+            {"catchup": "vod"},
+            {"catchup": "disabled", "catchup-type": "default"},
+            {"catchup-source": "http://x/{utc}"},
+        ):
+            self.assertEqual(m3u.archive_days(attrs), 0, attrs)
+
+
 class RenderTests(unittest.TestCase):
     def test_round_trip_is_sanitised(self):
         out = m3u.render_entry(

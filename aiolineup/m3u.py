@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator
@@ -18,6 +19,12 @@ _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _NOT_XML_RE = re.compile(r"[\ufffe\uffff]")
 # Directive lines that belong to the following stream entry.
 _DIRECTIVE_PREFIXES = ("#EXTVLCOPT", "#KODIPROP", "#EXTHTTP", "#EXTGRP")
+_ARCHIVE_ATTRS = ("catchup-days", "timeshift", "tvg-rec")
+_CATCHUP_KINDS = frozenset(
+    "default append shift timeshift flussonic flussonic-hls flussonic-ts fs xc".split()
+)
+# What AIOStreams and Kodi assume for a catch-up type that names no number of days.
+_DEFAULT_ARCHIVE_DAYS = 5
 
 
 @dataclass
@@ -89,6 +96,24 @@ def _ci(attrs: dict[str, str], name: str) -> str:
         if key.lower() == name:
             return value.strip()
     return ""
+
+
+def positive_days(value: str | None) -> int:
+    """A number of days with any decimals cut, or 0 if it is not a positive number."""
+    try:
+        number = float(value or "")
+    except ValueError:
+        return 0
+    return int(number) if math.isfinite(number) and number > 0 else 0
+
+
+def archive_days(attrs: dict[str, str]) -> int:
+    """How many days back a playlist entry says its stream can play (0 = no catch-up)."""
+    for name in _ARCHIVE_ATTRS:
+        if days := positive_days(_ci(attrs, name)):
+            return days
+    kind = _ci(attrs, "catchup") or _ci(attrs, "catchup-type")
+    return _DEFAULT_ARCHIVE_DAYS if kind.lower() in _CATCHUP_KINDS else 0
 
 
 def parse(lines: Iterable[str], stats: ParseStats | None = None) -> Iterator[Entry]:

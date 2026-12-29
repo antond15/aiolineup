@@ -30,6 +30,7 @@ import time
 import unicodedata
 import xml.etree.ElementTree as ET
 import zlib
+from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -281,6 +282,16 @@ class OutputChannel:
 
 
 @dataclass
+class History:
+    """Past programmes kept for channels with catch-up, within the limits of the whole guide."""
+
+    not_before: dict[str, int]  # out_id -> earliest stop, for those reaching past the window
+    now: int
+    max_programmes: int
+    max_bytes: int
+
+
+@dataclass
 class AssembleStats:
     channels: int = 0
     programmes: int = 0
@@ -289,6 +300,125 @@ class AssembleStats:
     per_channel: dict[str, int] = field(default_factory=dict)  # out_id -> programmes written
     size_bytes: int = 0
     gz_size_bytes: int = 0
+    history_cut: bool = False
+
+
+# A programme's day of age is capped here: past any archive, it bounds the number of temp files
+# whatever a guide claims.
+_OLDEST_DAY = 31
+_END = "</tv>\n"
+
+
+class _Day:
+    """History programmes that started one day of age ago, in a temp file until they are known
+    to fit."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.file = path.open("w+b")
+        # (out_id, start) -> XML size, in the order the file holds the programmes
+        self.keys: dict[tuple[str, int], int] = {}
+        self.bytes = 0
+
+    def add(self, key: tuple[str, int], data: bytes) -> None:
+        self.file.write(data)
+        self.keys[key] = len(data)
+        self.bytes += len(data)
+
+    def records(self) -> Iterator[tuple[tuple[str, int], bytes]]:
+        self.file.seek(0)
+        for key, size in self.keys.items():
+            yield key, self.file.read(size)
+
+    def close(self) -> None:
+        self.file.close()
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("could not remove guide file: %s", failure_reason(exc))
+
+
+class _HistoryDays:
+    """The history of one build, split by day so that every channel loses the same oldest ones."""
+
+    def __init__(self, history: History, out_xml: Path):
+        self.history = history
+        self.out_xml = out_xml
+        self.days: dict[int, _Day] = {}
+        self.programmes = 0
+        self.bytes = 0
+        self.cut = _OLDEST_DAY + 1  # this day of age and older are left out
+        self.earliest = min(history.not_before.values())
+
+    def add(self, elem: ET.Element, start: int, targets: list[str], stats: AssembleStats) -> bool:
+        """Takes a programme that ended before the window. False if no channel reaches back to
+        it."""
+        stop = _programme_stop(elem, start)
+        if stop < self.earliest:
+            return False
+        targets = [t for t in targets if stop >= self.history.not_before.get(t, stop + 1)]
+        if not targets:
+            return False
+        age = min(max(self.history.now - start, 0) // 86400, _OLDEST_DAY)
+        for out_id in targets:
+            if age >= self.cut:
+                stats.history_cut = True
+                break
+            day = self.days.get(age)
+            if day is None:
+                path = self.out_xml.with_name(f"{self.out_xml.name}.day{age}.tmp")
+                day = self.days[age] = _Day(path)
+            if (out_id, start) in day.keys:
+                stats.duplicates += 1
+                continue
+            elem.set("channel", out_id)
+            data = ET.tostring(elem, encoding="unicode").encode("utf-8")
+            day.add((out_id, start), data)
+            self.programmes += 1
+            self.bytes += len(data)
+            # Days are appended newest first, so once these pass a limit the oldest cannot fit:
+            # dropping it now keeps the duplicate sets no larger than the guide may be.
+            while self.days and (
+                stats.programmes + self.programmes > self.history.max_programmes
+                or self.bytes > self.history.max_bytes
+            ):
+                self._drop(max(self.days), stats)
+        return True
+
+    def _drop(self, age: int, stats: AssembleStats) -> None:
+        day = self.days.pop(age)
+        self.programmes -= len(day.keys)
+        self.bytes -= day.bytes
+        self.cut = age
+        stats.history_cut = True
+        day.close()
+
+    def append(self, out, size: int, seen: set[tuple[str, int]], stats: AssembleStats) -> None:
+        """Writes whole days, newest first, while the guide of ``size`` bytes stays within the
+        limits. A start the window already has is left out."""
+        for age in sorted(self.days):
+            day = self.days[age]
+            repeats = day.keys.keys() & seen
+            programmes = len(day.keys) - len(repeats)
+            size += day.bytes - sum(day.keys[k] for k in repeats)
+            if (
+                stats.programmes + programmes > self.history.max_programmes
+                or size > self.history.max_bytes
+            ):
+                stats.history_cut = True
+                break
+            stats.duplicates += len(repeats)
+            for key, data in day.records():
+                if key in repeats:
+                    continue
+                out.write(data)
+                stats.programmes += 1
+                stats.per_channel[key[0]] = stats.per_channel.get(key[0], 0) + 1
+
+    def close(self) -> None:
+        for day in self.days.values():
+            day.close()
+        self.days.clear()
 
 
 def assemble(
@@ -300,13 +430,18 @@ def assemble(
     *,
     not_before: int | None,
     not_after: int | None,
+    history: History | None = None,
 ) -> AssembleStats:
-    """Write the final guide. ``routes`` maps (source_id, norm_id(epg_id)) -> output channel ids."""
+    """Write the final guide. ``routes`` maps (source_id, norm_id(epg_id)) -> output channel ids.
+
+    Programmes that ended before ``not_before`` are kept for the channels in ``history``, after
+    all the others."""
     stats = AssembleStats()
     tmp_xml = out_xml.with_name(out_xml.name + ".tmp")
     tmp_gz = out_gz.with_name(out_gz.name + ".tmp")
     previous_xml = out_xml.with_name(out_xml.name + ".previous")
     seen: set[tuple[str, int]] = set()
+    past = _HistoryDays(history, out_xml) if history and history.not_before else None
     try:
         with open(tmp_xml, "w", encoding="utf-8") as out:
             out.write('<?xml version="1.0" encoding="UTF-8"?>\n')
@@ -351,10 +486,16 @@ def assemble(
                         start_ts = parse_time(elem.get("start"))
                         if start_ts is None:
                             continue
-                        if not _programme_in_window(elem, start_ts, not_before, not_after):
-                            stats.outside_window += 1
-                            continue
                         elem.tail = "\n"
+                        if not _programme_in_window(elem, start_ts, not_before, not_after):
+                            if not (
+                                past
+                                and not_before is not None
+                                and _programme_stop(elem, start_ts) < not_before
+                                and past.add(elem, start_ts, targets, stats)
+                            ):
+                                stats.outside_window += 1
+                            continue
                         for out_id in targets:
                             key = (out_id, start_ts)
                             if key in seen:
@@ -365,7 +506,12 @@ def assemble(
                             out.write(ET.tostring(elem, encoding="unicode"))
                             stats.programmes += 1
                             stats.per_channel[out_id] = stats.per_channel.get(out_id, 0) + 1
-            out.write("</tv>\n")
+            if past:
+                out.flush()
+                size = os.fstat(out.fileno()).st_size + len(_END)
+                past.append(out.buffer, size, seen, stats)
+                out.buffer.flush()
+            out.write(_END)
         with open(tmp_xml, "rb") as src, gzip.open(tmp_gz, "wb", compresslevel=6) as dst:
             shutil.copyfileobj(src, dst, 256 * 1024)
         stats.size_bytes = tmp_xml.stat().st_size
@@ -395,6 +541,8 @@ def assemble(
                     out_gz.unlink(missing_ok=True)
             raise
     finally:
+        if past:
+            past.close()
         # A cleanup error must neither hide a swap error nor fail a published guide.
         for p in (tmp_xml, tmp_gz, previous_xml):
             try:

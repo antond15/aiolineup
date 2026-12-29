@@ -41,6 +41,7 @@ AIOSTREAMS_GUIDE_BYTES = 128_000_000
 AIOSTREAMS_PROGRAMMES = 200_000
 AIOSTREAMS_CHANNELS = 10_000
 AIOSTREAMS_ID_UNITS = 256  # guide.ts drops ids longer than this (UTF-16 code units)
+ARCHIVE_MAX_DAYS = 30  # the most past days the guide keeps for a channel with catch-up
 MAX_NUMBER = 9999  # highest channel number the admin can type
 MAX_CATEGORIES = 8  # AIOStreams keeps the first 8 group-title parts of a channel
 # Upstream attributes the playlist feed never passes on (any case): it writes its own.
@@ -131,6 +132,7 @@ def feed_warnings(playlist: dict, epg: dict) -> list[str]:
             f"The playlist has more streams than AIOStreams' default {AIOSTREAMS_CHANNELS:,} entry"
             " limit, so it may leave some out. Select fewer channels."
         )
+    before_guide = len(out)
     if (epg.get("size_bytes") or 0) > AIOSTREAMS_GUIDE_BYTES:
         out.append(
             f"The guide is over AIOStreams' default {AIOSTREAMS_GUIDE_BYTES // 1_000_000} MB limit."
@@ -140,6 +142,11 @@ def feed_warnings(playlist: dict, epg: dict) -> list[str]:
         out.append(
             f"The guide has more programmes than AIOStreams' default {AIOSTREAMS_PROGRAMMES:,} limit."
             " Reduce EPG days or selected channels."
+        )
+    if epg.get("history_cut") and len(out) == before_guide:
+        out.append(
+            "The guide leaves out older catch-up programmes to stay within AIOStreams' limits."
+            " Select fewer channels or reduce EPG days."
         )
     return out
 
@@ -537,6 +544,20 @@ class Engine:
             prefs = self.stream_prefs([key]).get(key, {})
         return order_streams(rows, prefs)
 
+    def archive_days(self, key: str, prefs: dict[str, tuple[int, bool]] | None = None) -> int:
+        """How many past days the guide keeps for a channel: the longest archive among its
+        switched-on streams, any of which can play a past programme."""
+        days = 0
+        for _, row, on in self.channel_streams(key, prefs):
+            if not on:
+                continue
+            attrs = json.loads(row["attrs"])
+            if row["kind"] != "xtream":
+                days = max(days, m3u.archive_days(attrs))
+            elif self.cfg.public_url:  # catch-up addresses of a provider need it
+                days = max(days, m3u.positive_days(attrs.get("_archive_days")))
+        return min(days, ARCHIVE_MAX_DAYS)
+
     def set_streams(self, key: str, choices: list[tuple[str, bool]] | None) -> None:
         """Saves a selected channel's stream order and on/off ([(signature, on)], first =
         first in the feed), or with None goes back to source order. Streams not listed go
@@ -544,6 +565,7 @@ class Engine:
         cannot see (its playlist is disabled, or it is gone upstream) is kept after the listed
         ones, so it holds when the stream returns; None forgets those too. Refused (ValueError)
         when it leaves no present stream on."""
+        days_before = self.archive_days(key)
         with self.db.conn() as c:
             if not c.execute("SELECT 1 FROM selections WHERE channel_key = ?", (key,)).fetchone():
                 raise KeyError(key)
@@ -581,6 +603,8 @@ class Engine:
                     [(key, sig, i, int(on)) for i, (sig, on) in enumerate(choices)],
                 )
         self.request_playlist()
+        if self.archive_days(key) != days_before:
+            self.request_epg(delay=EPG_DEBOUNCE_SECONDS)
 
     def set_edit(self, key: str, **fields: str | list[str] | None) -> dict:
         """Sets the admin's own `name`, `logo` and/or `categories` for a channel in one
@@ -1329,6 +1353,14 @@ class Engine:
                 coverage[ch.key] = {"source_id": match[0], "epg_id": usable[match]}
 
         self.current_job = "Writing guide"
+        now = int(time.time())
+        prefs = self.stream_prefs([ch.key for ch, _, _ in plan])
+        past: dict[str, int] = {}
+        for ch, _, _ in plan:
+            if ch.key in coverage:
+                since = now - self.archive_days(ch.key, prefs.get(ch.key, {})) * 86400
+                if since < not_before:
+                    past[export_ids[ch.key]] = since
         stats = xmltv.assemble(
             [(s["id"], self.fragment_path(s["id"])) for s in sources],
             routes,
@@ -1340,6 +1372,7 @@ class Engine:
             self.epg_gz_path,
             not_before=not_before,
             not_after=not_after,
+            history=xmltv.History(past, now, AIOSTREAMS_PROGRAMMES, AIOSTREAMS_GUIDE_BYTES),
         )
         for ch, _, _ in plan:
             if ch.key in coverage:
@@ -1354,6 +1387,7 @@ class Engine:
             "outside_window": stats.outside_window,
             "size_bytes": stats.size_bytes,
             "gz_size_bytes": stats.gz_size_bytes,
+            "history_cut": stats.history_cut,
             "errors": errors,
         }
         with self.db.conn():

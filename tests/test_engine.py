@@ -1201,6 +1201,110 @@ class EngineTests(unittest.TestCase):
         self.engine.set_selection([self.SP], [])
         self.assertEqual(self.numbers()[self.SP], 1)
 
+    # ------------------------------------------------------------ archive guide
+
+    def give_archive(self, url_part: str, attrs: dict) -> None:
+        with self.db.conn() as c:
+            c.execute(
+                "UPDATE streams SET attrs = ? WHERE url LIKE ?",
+                (json.dumps(attrs), f"%{url_part}%"),
+            )
+
+    def test_archive_days_are_the_highest_among_switched_on_streams(self):
+        self.refresh()
+        self.engine.set_selection([self.RB], [])
+        self.assertEqual(self.engine.archive_days(self.RB), 0)
+        self.give_archive("redbull/720", {"catchup-days": "3"})
+        self.give_archive("backup.example", {"timeshift": "99"})
+        self.assertEqual(self.engine.archive_days(self.RB), 30)
+        self.engine.set_streams(self.RB, [(self.RB_BACKUP, False)])
+        self.assertEqual(self.engine.archive_days(self.RB), 3)
+
+    def test_stream_switch_queues_the_guide_only_when_archive_days_change(self):
+        self.refresh()
+        self.engine.set_selection([self.RB], [])
+        self.give_archive("backup.example", {"catchup-days": "3"})
+        for choices, queued in (
+            ([(self.RB_720, False)], False),
+            ([(self.RB_BACKUP, False)], True),
+            ([(self.RB_BACKUP, False)], False),
+            (None, True),
+        ):
+            self.engine._pending_epg_at = None
+            before = time.time()
+            self.engine.set_streams(self.RB, choices)
+            at = self.engine.pending()["epg_at"]
+            self.assertEqual(at is not None, queued, choices)
+            if queued:
+                self.assertGreaterEqual(at, before + engine_mod.EPG_DEBOUNCE_SECONDS)
+
+    def test_xtream_archive_days_need_a_public_url_and_m3u_ignores_them(self):
+        self.refresh()
+        self.engine.set_selection([self.RB], [])
+        self.give_archive("backup.example", {"_archive_days": "4"})
+        object.__setattr__(self.env.cfg, "public_url", "https://lineup.example")
+        self.assertEqual(self.engine.archive_days(self.RB), 0)  # an M3U entry's is not ours
+        with self.db.conn() as c:
+            c.execute("UPDATE sources SET kind = 'xtream' WHERE id = 2")
+        self.assertEqual(self.engine.archive_days(self.RB), 4)
+        object.__setattr__(self.env.cfg, "public_url", "")
+        self.assertEqual(self.engine.archive_days(self.RB), 0)
+
+    def test_guide_keeps_past_programmes_for_catch_up_channels_only(self):
+        self.refresh()
+        self.engine.set_selection([self.RB, self.TG], [])
+        self.give_archive("redbull/720", {"catchup": "shift"})  # 5 days
+        with self.db.conn() as c:
+            c.execute(
+                "INSERT INTO epg_mappings (channel_key, epg_id) VALUES (?, 'RedBullTV.at')",
+                (self.TG,),
+            )
+        progs = [
+            (xt(-24 * 8), xt(-24 * 8 + 1), "Too old"),
+            (xt(-24 * 4), xt(-24 * 4 + 1), "Archived"),
+            (xt(1), xt(2), "Next"),
+        ]
+        self.add_guide(3, "https://g/3.xml.gz", 10, guide({"RedBullTV.at": progs}))
+        self.engine._execute({3}, False, False)
+        self.assertEqual(
+            sorted(self.epg()[1]),
+            [
+                ("RedBullTV.at@SD", "Archived"),
+                ("RedBullTV.at@SD", "Next"),
+                ("TopGear.uk@SD", "Next"),
+            ],
+        )
+        stats = self.db.get_kv("epg_stats")
+        self.assertFalse(stats["history_cut"])
+        self.assertEqual(self.db.get_kv("epg_coverage")[self.RB]["programmes"], 2)
+        self.assertEqual(engine_mod.feed_warnings({}, stats), [])
+        with mock.patch.object(engine_mod, "AIOSTREAMS_PROGRAMMES", 2):
+            stats = self.engine.build_epg()
+        self.assertEqual(stats["programmes"], 2)
+        self.assertEqual(
+            engine_mod.feed_warnings({}, stats),
+            [
+                "The guide leaves out older catch-up programmes to stay within AIOStreams'"
+                " limits. Select fewer channels or reduce EPG days."
+            ],
+        )
+
+    def test_old_programmes_alone_do_not_make_a_guide_win(self):
+        self.refresh()
+        self.engine.set_selection([self.RB], [])
+        self.give_archive("redbull/720", {"catchup-days": "7"})
+        old = guide({"RedBullTV.at": [(xt(-48), xt(-47), "Old")]})
+        new = guide({"RedBullTV.at": [(xt(1), xt(2), "Current")]})
+        self.add_guide(3, "https://g/3.xml.gz", 10, old)
+        self.add_guide(4, "https://g/4.xml.gz", 20, new)
+        self.engine._execute({3, 4}, False, False)
+        self.assertEqual(self.epg()[1], [("RedBullTV.at@SD", "Current")])
+
+    def test_a_guide_limit_warning_replaces_the_history_one(self):
+        epg = {"history_cut": True, "programmes": engine_mod.AIOSTREAMS_PROGRAMMES + 1}
+        self.assertEqual(len(engine_mod.feed_warnings({}, epg)), 1)
+        self.assertIn("more programmes", engine_mod.feed_warnings({}, epg)[0])
+
     def test_upstream_channel_numbers_are_dropped(self):
         self.up.content["https://a/a.m3u"] = (
             b'#EXTM3U\n#EXTINF:-1 tvg-id="X.us" TVG-CHNO="88" ch-number="77",X\nhttp://x/1\n'
