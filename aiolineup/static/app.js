@@ -58,7 +58,7 @@ async function api(method, path, body, raw) {
   try { data = await res.json(); } catch { /* empty */ }
   if (res.status === 401 && path !== "/login") { showLogin(); throw new ApiError("Login required."); }
   if (path !== "/login") showApp();
-  if (!res.ok) throw new ApiError(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new ApiError(data.error || `HTTP ${res.status}`), { status: res.status });
   return data;
 }
 
@@ -256,24 +256,37 @@ function poll(main, fn, ms = 3000) {
 
 const pageHead = (title, ...actions) => h("div", { class: "page-head" }, h("h1", { text: title }), actions.length ? h("div", { class: "actions" }, ...actions) : null);
 
+// ------------------------------------------------------------------ feed links
+
+// The three link rows of Overview and Settings, hidden until shown. `revealed` belongs to
+// the caller, so a redraw keeps what was shown.
+function feedRows(feeds, revealed) {
+  const row = (label, url) => {
+    const el = h("div", { class: "feed" });
+    const draw = () => {
+      const shown = revealed.has(label), verb = shown ? "Hide" : "Show";
+      const toggle = btn(shown ? "eyeoff" : "eye", verb, { type: "button", "aria-label": `${verb} ${label} URL`, onclick: () => {
+        if (!revealed.delete(label)) revealed.add(label);
+        draw().focus();
+      } });
+      fill(el,
+        h("span", { class: "name", text: label }),
+        shown ? h("code", { text: url }) : h("code", { class: "hidden-url", text: "••••••••••••••••••••" }),
+        toggle,
+        btn("copy", "Copy", { type: "button", "aria-label": `Copy ${label} URL`, onclick: () => copy(url) }));
+      return toggle;
+    };
+    draw();
+    return el;
+  };
+  return [row("Playlist (M3U)", feeds.playlist), row("Guide (XMLTV)", feeds.epg), row("Guide (XMLTV .gz)", feeds.epg_gz)];
+}
+
 // ------------------------------------------------------------------ overview
 
 views.overview = async (main) => {
   const revealed = new Set();
-  let last = null, lastJson = "";
-
-  const feedRow = (label, url) => h("div", { class: "feed" },
-    h("span", { class: "name", text: label }),
-    revealed.has(label) ? h("code", { text: url }) : h("code", { class: "hidden-url", text: "••••••••••••••••••••" }),
-    btn(revealed.has(label) ? "eyeoff" : "eye", revealed.has(label) ? "Hide" : "Show", {
-      "aria-label": `${revealed.has(label) ? "Hide" : "Show"} ${label} URL`,
-      onclick: () => {
-        if (revealed.has(label)) revealed.delete(label); else revealed.add(label);
-        draw(last);
-        const again = [...main.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.endsWith(` ${label} URL`) && b.getAttribute("aria-label").startsWith(revealed.has(label) ? "Hide" : "Show"));
-        if (again) again.focus();
-      } }),
-    btn("copy", "Copy", { "aria-label": `Copy ${label} URL`, onclick: () => copy(url) }));
+  let lastJson = "";
 
   const stat = (title, rows) => h("section", { class: "panel stat" }, h("h3", { text: title }),
     h("dl", {}, ...rows.map(([k, v, sub]) => h("div", { class: "row" }, h("dt", { text: k }), h("dd", {}, v, sub ? h("small", { text: sub }) : null)))));
@@ -340,7 +353,7 @@ views.overview = async (main) => {
           ["Guide", fmtBytes(epg.size_bytes), epg.gz_size_bytes !== undefined ? `${fmtBytes(epg.gz_size_bytes)} gzipped` : null],
         ])),
       h("h2", { text: "Feed URLs" }),
-      h("div", { class: "panel feeds" }, feedRow("Playlist (M3U)", d.feeds.playlist), feedRow("Guide (XMLTV)", d.feeds.epg), feedRow("Guide (XMLTV .gz)", d.feeds.epg_gz)),
+      h("div", { class: "panel feeds" }, feedRows(d.feeds, revealed)),
       h("p", { class: "note", text: "Keep all links private. The guide and playlist share one access token. The playlist can contain provider passwords." + (errors.length ? "" : ` ${next}.`) }),
     );
   }
@@ -349,7 +362,6 @@ views.overview = async (main) => {
     const d = await api("GET", "/overview");
     setJob(d.job);
     const json = JSON.stringify(d);
-    last = d;
     if (force || json !== lastJson) { lastJson = json; draw(d); }
   }
 
@@ -1399,12 +1411,67 @@ views.channels = async (main) => {
 
 // ------------------------------------------------------------------ settings
 
+// Replacing the feed links: an inline confirmation, then the new links, which live only in
+// this view. `token` is the id and created_at the server checks against the current one.
+function feedLinksPanel(main, token) {
+  const panel = h("div", { class: "panel pad stack" });
+  const rest = (focus) => {
+    const open = btn(null, "Create new links…", { type: "button", class: "danger", onclick: confirmation });
+    fill(panel,
+      h("p", { text: "Create new links if someone else may have seen the current ones." }),
+      h("div", { class: "actions" }, open));
+    if (focus) open.focus();
+  };
+  function confirmation() {
+    const message = h("div", { "aria-live": "polite" });
+    const replace = btn(null, "Replace links", { type: "button", class: "danger", onclick: async () => {
+      replace.disabled = cancel.disabled = true;
+      fill(message);
+      let done;
+      try {
+        done = await api("POST", "/feed-token", token);
+      } catch (err) {
+        // Already replaced (another tab, or a retry): this page holds old values.
+        if (err.status === 409) {
+          if (!main.isConnected) return;
+          try { await views.settings(main); } catch (e) { return fail(e); }
+          return fail(err);
+        }
+        fill(message, banner("err", err.message || String(err)));
+        replace.disabled = cancel.disabled = false;
+        replace.focus();
+        return;
+      }
+      result(done.feeds);
+    } });
+    const cancel = btn(null, "Cancel", { type: "button", onclick: () => rest(true) });
+    fill(panel, h("div", { class: "stack-review", role: "group", "aria-labelledby": "feed-confirm" },
+      h("p", { id: "feed-confirm", class: "review-title", text: "Replace all three feed links?" }),
+      h("ul", {},
+        h("li", { text: "The current playlist and guide links stop working. This cannot be undone." }),
+        h("li", { text: "Paste the new links into AIOStreams and every player. Saved or favourite channels may need to be set up again there." }),
+        h("li", { text: "Anyone who opened the old playlist may still know the provider logins. Change those with the provider." })),
+      message,
+      h("div", { class: "actions" }, replace, cancel)));
+    replace.focus();
+  }
+  function result(feeds) {
+    const line = h("p", { class: "review-title", tabindex: "-1" });
+    const live = h("div", { "aria-live": "polite" }, line);
+    fill(panel, live, h("div", { class: "feeds" }, feedRows(feeds, new Set())));
+    line.textContent = "New links are ready. The old ones no longer work."; // after insertion, so it is announced
+    line.focus();
+  }
+  rest();
+  return h("div", {}, h("h2", { text: "Feed links" }), panel);
+}
+
 const MAX_BACKUP_BYTES = 12 * 1024 * 1024;
 
 // Export is a plain download; import checks the file on the server first, shows what it
 // holds, and only replaces everything after the admin confirms.
 function backupPanel(main) {
-  const review = h("div", { class: "backup-review", hidden: true });
+  const review = h("div", { class: "stack-review", hidden: true });
   let latest = 0; // a slower, older pick must not replace a newer one
   const picker = h("input", { type: "file", accept: ".json,application/json", hidden: true, onchange: async () => {
     const file = picker.files[0];
@@ -1460,7 +1527,7 @@ function backupPanel(main) {
     replace.focus();
   }
   return h("div", {}, h("h2", { text: "Backup" }),
-    h("div", { class: "panel pad backup" },
+    h("div", { class: "panel pad stack" },
       h("p", { text: "Back up or restore sources, channels, guide mappings and settings." }),
       noteLine("Keep backups private. They include source URLs and provider passwords."),
       h("div", { class: "actions" },
@@ -1508,6 +1575,7 @@ views.settings = async (main) => {
           field("Metadata URL", f.metadata_url, null, "f-meta"),
           check("Advertise guide in playlist", f.playlist_epg_header, env.public_url ? "Add the guide URL so compatible players can find it automatically." : "Set PUBLIC_URL to enable guide discovery"),
           h("div", {}, h("button", { class: "primary", type: "submit", text: "Save settings" })))),
+      feedLinksPanel(main, d.feed_token),
       backupPanel(main),
       h("div", {}, h("h2", { text: "Environment" }),
         h("dl", { class: "panel pad envlist" },

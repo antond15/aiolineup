@@ -310,13 +310,20 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
 .field { display: grid; gap: 6px; }
 .field .hint { color: var(--muted); font-size: 12px; margin: 0; }
 .field input[type=number] { width: 140px; }
-.backup { display: grid; gap: 10px; }
-.backup p { margin: 0; }
-.backup .actions { display: flex; flex-wrap: wrap; gap: 10px; }
-.backup-review { display: grid; gap: 10px; border-top: 1px solid var(--border); padding-top: 14px; }
-.backup-review .banner { margin-bottom: 0; }
+/* a panel of actions whose confirmation opens inside it: Feed links, Backup */
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.stack p, .stack ul { margin: 0; }
+.stack ul { padding-left: 18px; display: grid; gap: 6px; }
+.stack .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.stack-review { display: grid; gap: 10px; border-top: 1px solid var(--border); padding-top: 14px; }
+.stack-review:first-child { border-top: 0; padding-top: 0; }
+.stack-review .banner { margin-bottom: 0; }
+.stack [aria-live]:empty { position: absolute; } /* stays announced without adding a gap */
+.stack .feeds .feed { padding-inline: 0; }
+.stack .feeds .feed:first-child { border-top: 1px solid var(--border); }
+.stack [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 2px; }
 .review-title { font-weight: 600; }
-.backup .hint { color: var(--muted); font-size: 12px; }
+.stack .hint { color: var(--muted); font-size: 12px; }
 .envlist dd.num { font-variant-numeric: tabular-nums; font-weight: 600; }
 .envlist { margin: 0; display: grid; gap: 0; }
 .envlist .row { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--border); }

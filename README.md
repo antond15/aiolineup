@@ -158,6 +158,12 @@ reads them, for example the built-in M3U addon of
 `epg.xml.gz` in its Guides field), TiviMate, Kodi's IPTV Simple Client or VLC. The feeds need only the token, with no login, so treat the URLs like
 passwords.
 
+If someone else may have seen them, open **Settings → Feed links** and choose **Create new
+links…**. All three links change, and the old ones stop working at once. Paste the new ones into
+every player; saved or favourite channels may need to be set up again there. New links do not
+change provider logins: anyone who opened the old playlist may still know them, so change those
+with the provider.
+
 * Every channel in the playlist has a `tvg-id` that matches its guide entry, so players match
   them reliably. Country and language are added as `tvg-country` and `tvg-language` where known.
   When two selected channels would read as one in AIOStreams (same id ignoring case, or one is

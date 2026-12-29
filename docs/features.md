@@ -132,6 +132,9 @@ The README gives the overview. This page lists the exact rules the service follo
   never trigger upstream fetches and never see a half-written file.
 * Responses carry an `ETag`. `epg.xml` is sent gzipped to clients that accept gzip
   (uncompressed if the gzip file is missing). A feed answers 503 while its file does not exist.
+* **Settings → Feed links** replaces all three links after a confirmation. The old links stop
+  working at once, with no overlap period. The new links are shown there, hidden until you choose
+  Show, and Overview shows them too.
 
 ## Architecture
 
