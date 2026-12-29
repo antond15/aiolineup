@@ -1,6 +1,7 @@
 import calendar
 import errno
 import gzip
+import itertools
 import json
 import tempfile
 import time
@@ -503,6 +504,54 @@ class HistoryTests(unittest.TestCase):
         )
         self.assertEqual(out, [("a", "one")])
         self.assertEqual(stats.duplicates, 1)
+
+    def test_a_repeat_of_a_window_programme_takes_no_room_from_history(self):
+        start = self.stamp(10 * self.HOUR)
+        short = (start, self.stamp(9 * self.HOUR), "short")
+        long = (start, self.stamp(self.HOUR), "long")
+        older = self.prog(self.DAY, "older")
+        for progs in itertools.permutations([short, long, older]):
+            stats, out = self.build(list(progs), {"a": 3}, limits=(2, 10**9), targets=("a",))
+            self.assertEqual(out, [("a", "long"), ("a", "older")], progs)
+            self.assertEqual((stats.duplicates, stats.history_cut), (1, False), progs)
+
+    def test_long_programmes_that_started_before_the_archive_keep_their_own_days(self):
+        progs = [self.prog(d * self.DAY, f"d{d}", length=(d - 29) * self.DAY) for d in (33, 32)]
+        stats, out = self.build(progs, {"a": 30}, limits=(1, 10**9), targets=("a",))
+        self.assertEqual(out, [("a", "d32")])
+
+    def test_a_cut_short_temp_record_keeps_the_last_good_guide(self):
+        progs = [self.prog(self.DAY, "one")]
+        self.build(progs, {"a": 2}, targets=("a",))
+        good = (self.dir / "e.xml").read_bytes()
+        records = xmltv._Day.records
+
+        def truncated(day):
+            day.file.truncate(5)
+            return records(day)
+
+        with mock.patch.object(xmltv._Day, "records", truncated), self.assertRaises(OSError):
+            self.build(progs, {"a": 2}, targets=("a",))
+        self.assertEqual((self.dir / "e.xml").read_bytes(), good)
+        self.assertFalse(list(self.dir.glob("*.tmp")))
+
+    def test_a_failed_close_still_removes_every_temp_file(self):
+        init = xmltv._Day.__init__
+
+        def failing_close(day, path):
+            init(day, path)
+            close = day.file.close
+
+            def fail():
+                close()
+                raise OSError(errno.ENOSPC, "full")
+
+            day.file = mock.Mock(wraps=day.file, close=fail)
+
+        progs = [self.prog(2 * self.DAY, "two"), self.prog(self.DAY, "one")]
+        with mock.patch.object(xmltv._Day, "__init__", failing_close), self.assertLogs("aiolineup"):
+            _, out = self.build(progs, {"a": 3}, targets=("a",))
+        self.assertEqual(len(out), 2)
 
 
 class MemoryTests(unittest.TestCase):

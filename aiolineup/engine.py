@@ -249,6 +249,7 @@ class Engine:
         # A category edit reads every spelling and then writes; two handler threads at once
         # could otherwise store "Kids" and "kids".
         self._category_lock = threading.Lock()
+        self._stream_lock = threading.Lock()
         self._cond = threading.Condition()
         self._pending_refresh: set[int] = set()
         self._pending_playlist = False
@@ -565,6 +566,10 @@ class Engine:
         cannot see (its playlist is disabled, or it is gone upstream) is kept after the listed
         ones, so it holds when the stream returns; None forgets those too. Refused (ValueError)
         when it leaves no present stream on."""
+        with self._stream_lock:  # the archive days before and after must be of this save
+            self._set_streams(key, choices)
+
+    def _set_streams(self, key: str, choices: list[tuple[str, bool]] | None) -> None:
         days_before = self.archive_days(key)
         with self.db.conn() as c:
             if not c.execute("SELECT 1 FROM selections WHERE channel_key = ?", (key,)).fetchone():

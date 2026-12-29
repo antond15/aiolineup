@@ -206,7 +206,7 @@ def main() -> None:
         f"output guide:     {built.programmes} programmes, {built.size_bytes / 2**20:.1f} MiB"
         f" (history cut: {built.history_cut}), {assemble_time:.1f} s"
     )
-    print(f"peak RSS:         {rss_mib():.1f} MiB after assemble")
+    print(f"peak RSS:         {rss_mib():.1f} MiB with the output guide built (scan included)")
 
 
 if __name__ == "__main__":

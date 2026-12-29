@@ -303,9 +303,9 @@ class AssembleStats:
     history_cut: bool = False
 
 
-# A programme's day of age is capped here: past any archive, it bounds the number of temp files
-# whatever a guide claims.
-_OLDEST_DAY = 31
+# A programme's day of age is capped here: well past any archive, it bounds the number of temp
+# files whatever a guide claims.
+_OLDEST_DAY = 61
 _END = "</tv>\n"
 
 
@@ -318,7 +318,8 @@ class _Day:
         self.file = path.open("w+b")
         # (out_id, start) -> XML size, in the order the file holds the programmes
         self.keys: dict[tuple[str, int], int] = {}
-        self.bytes = 0
+        self.repeats: set[tuple[str, int]] = set()  # keys the window turned out to have
+        self.bytes = 0  # without the repeats
 
     def add(self, key: tuple[str, int], data: bytes) -> None:
         self.file.write(data)
@@ -328,14 +329,19 @@ class _Day:
     def records(self) -> Iterator[tuple[tuple[str, int], bytes]]:
         self.file.seek(0)
         for key, size in self.keys.items():
-            yield key, self.file.read(size)
+            data = self.file.read(size)
+            if len(data) != size:  # never publish a guide with half a programme
+                raise OSError("a guide temp file is shorter than what was written to it")
+            if key not in self.repeats:
+                yield key, data
 
     def close(self) -> None:
-        self.file.close()
-        try:
-            self.path.unlink(missing_ok=True)
-        except OSError as exc:
-            log.warning("could not remove guide file: %s", failure_reason(exc))
+        # Closing flushes, which fails on a full disk: the file still has to go.
+        for cleanup in (self.file.close, lambda: self.path.unlink(missing_ok=True)):
+            try:
+                cleanup()
+            except OSError as exc:
+                log.warning("could not remove guide file: %s", failure_reason(exc))
 
 
 class _HistoryDays:
@@ -350,7 +356,27 @@ class _HistoryDays:
         self.cut = _OLDEST_DAY + 1  # this day of age and older are left out
         self.earliest = min(history.not_before.values())
 
-    def add(self, elem: ET.Element, start: int, targets: list[str], stats: AssembleStats) -> bool:
+    def _age(self, start: int) -> int:
+        return min(max(self.history.now - start, 0) // 86400, _OLDEST_DAY)
+
+    def claim(self, key: tuple[str, int], stats: AssembleStats) -> None:
+        """The window has this start: history written for it earlier is a repeat."""
+        day = self.days.get(self._age(key[1]))
+        if day and key in day.keys and key not in day.repeats:
+            day.repeats.add(key)
+            day.bytes -= day.keys[key]
+            self.bytes -= day.keys[key]
+            self.programmes -= 1
+            stats.duplicates += 1
+
+    def add(
+        self,
+        elem: ET.Element,
+        start: int,
+        targets: list[str],
+        seen: set[tuple[str, int]],
+        stats: AssembleStats,
+    ) -> bool:
         """Takes a programme that ended before the window. False if no channel reaches back to
         it."""
         stop = _programme_stop(elem, start)
@@ -359,8 +385,11 @@ class _HistoryDays:
         targets = [t for t in targets if stop >= self.history.not_before.get(t, stop + 1)]
         if not targets:
             return False
-        age = min(max(self.history.now - start, 0) // 86400, _OLDEST_DAY)
+        age = self._age(start)
         for out_id in targets:
+            if (out_id, start) in seen:
+                stats.duplicates += 1
+                continue
             if age >= self.cut:
                 stats.history_cut = True
                 break
@@ -387,30 +416,26 @@ class _HistoryDays:
 
     def _drop(self, age: int, stats: AssembleStats) -> None:
         day = self.days.pop(age)
-        self.programmes -= len(day.keys)
+        self.programmes -= len(day.keys) - len(day.repeats)
         self.bytes -= day.bytes
         self.cut = age
         stats.history_cut = True
         day.close()
 
-    def append(self, out, size: int, seen: set[tuple[str, int]], stats: AssembleStats) -> None:
+    def append(self, out, size: int, stats: AssembleStats) -> None:
         """Writes whole days, newest first, while the guide of ``size`` bytes stays within the
-        limits. A start the window already has is left out."""
+        limits."""
         for age in sorted(self.days):
             day = self.days[age]
-            repeats = day.keys.keys() & seen
-            programmes = len(day.keys) - len(repeats)
-            size += day.bytes - sum(day.keys[k] for k in repeats)
+            programmes = len(day.keys) - len(day.repeats)
+            size += day.bytes
             if (
                 stats.programmes + programmes > self.history.max_programmes
                 or size > self.history.max_bytes
             ):
                 stats.history_cut = True
                 break
-            stats.duplicates += len(repeats)
             for key, data in day.records():
-                if key in repeats:
-                    continue
                 out.write(data)
                 stats.programmes += 1
                 stats.per_channel[key[0]] = stats.per_channel.get(key[0], 0) + 1
@@ -492,7 +517,7 @@ def assemble(
                                 past
                                 and not_before is not None
                                 and _programme_stop(elem, start_ts) < not_before
-                                and past.add(elem, start_ts, targets, stats)
+                                and past.add(elem, start_ts, targets, seen, stats)
                             ):
                                 stats.outside_window += 1
                             continue
@@ -502,6 +527,8 @@ def assemble(
                                 stats.duplicates += 1
                                 continue
                             seen.add(key)
+                            if past:
+                                past.claim(key, stats)
                             elem.set("channel", out_id)
                             out.write(ET.tostring(elem, encoding="unicode"))
                             stats.programmes += 1
@@ -509,7 +536,7 @@ def assemble(
             if past:
                 out.flush()
                 size = os.fstat(out.fileno()).st_size + len(_END)
-                past.append(out.buffer, size, seen, stats)
+                past.append(out.buffer, size, stats)
                 out.buffer.flush()
             out.write(_END)
         with open(tmp_xml, "rb") as src, gzip.open(tmp_gz, "wb", compresslevel=6) as dst:
