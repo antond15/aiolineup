@@ -1430,12 +1430,14 @@ function feedLinksPanel(main, token) {
       let done;
       try {
         done = await api("POST", "/feed-token", token);
-      } catch (err) {
+        // api() gives {} when the body is cut off; a retry then gets the 409.
+        if (!done.feeds) throw new Error("The answer was lost. Try again.");
+      } catch (error) {
+        let err = error;
         // Already replaced (another tab, or a retry): this page holds old values.
         if (err.status === 409) {
           if (!main.isConnected) return;
-          try { await views.settings(main); } catch (e) { return fail(e); }
-          return fail(err);
+          try { await views.settings(main); return fail(err); } catch (e) { err = e; }
         }
         fill(message, banner("err", err.message || String(err)));
         replace.disabled = cancel.disabled = false;
