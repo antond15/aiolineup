@@ -627,6 +627,10 @@ views.add = async (main) => {
 
 // ------------------------------------------------------------------ sources
 
+let zoneNames = null; // one fetch for all visits
+// What an empty "Time zone" field stands for; a new provider has reported nothing yet.
+const zoneHint = (s) => !s ? "Automatic" : s.reported_timezone ? `Automatic (${s.reported_timezone})` : "Automatic (unknown, uses UTC)";
+
 views.sources = async (main, targetId) => {
   // The 4 s poll rebuilds the tables. The add form and rows being edited are
   // kept as the same nodes so typed values survive a rebuild.
@@ -634,11 +638,10 @@ views.sources = async (main, targetId) => {
   let form = null, formOpen = false, last = null, lastJson = "", scrolled = false;
   // Suggestions for the providers' "Time zone" fields, fetched when the first such form opens.
   const zoneList = h("datalist", { id: "tz-names" });
-  let zones = null;
   const loadZones = () => {
-    zones ??= api("GET", "/timezones")
-      .then((names) => fill(zoneList, names.map((value) => h("option", { value }))))
-      .catch(() => { zones = null; }); // the next opening tries again; the field works without
+    zoneNames ??= api("GET", "/timezones");
+    zoneNames.then((names) => { if (!zoneList.firstChild) fill(zoneList, names.map((value) => h("option", { value }))); })
+      .catch(() => { zoneNames = null; }); // the next opening tries again; the field works without
   };
 
   const draw = () => {
@@ -691,7 +694,11 @@ views.sources = async (main, targetId) => {
   };
 
   const sourceRow = (s) => {
-    if (editing.has(s.id)) return editing.get(s.id);
+    if (editing.has(s.id)) {
+      const row = editing.get(s.id);
+      row.report(s);
+      return row;
+    }
     const provider = s.kind === "xtream";
     const tr = h("tr", { "data-source-id": s.id, class: [String(s.id) === targetId ? "target" : "", s.channels_used === 0 && !s.guide_used ? "unused" : ""].join(" ").trim() || null });
     const status = fetchStatus(s.pending, s.last_error, s.last_attempt, s.last_success, provider ? "Channels" : "");
@@ -743,14 +750,15 @@ views.sources = async (main, targetId) => {
     checkAddress();
     const username = h("input", { value: s?.username || "", maxlength: 255, autocomplete: "off" });
     const password = h("input", { type: "password", maxlength: 255, autocomplete: "new-password" });
-    const zone = h("input", { value: s?.timezone || "", list: "tz-names", maxlength: 64, autocomplete: "off",
-      placeholder: !s ? "Automatic" : s.reported_timezone ? `Automatic (${s.reported_timezone})` : "Automatic (unknown, uses UTC)" });
+    const zone = h("input", { value: s?.timezone || "", list: "tz-names", maxlength: 64, autocomplete: "off", placeholder: zoneHint(s) });
     const guide = h("input", { type: "checkbox", checked: s ? !!s.use_guide : true });
     return {
       grid: h("div", { class: "formgrid provider" }, field("Username", username),
         field("Password", password, s ? "Leave blank to keep the current password" : null),
         field("Time zone", zone, "For catch-up. Leave blank to use what the provider reports."),
         h("label", { class: "chk" }, guide, h("span", { text: "Use the provider's guide" })), warning),
+      // A refresh can report a zone while the form is open.
+      report: (next) => { zone.placeholder = zoneHint(next); },
       values: () => ({ username: username.value, password: password.value, timezone: zone.value, use_guide: guide.checked }),
       reset: () => { username.value = ""; password.value = ""; zone.value = ""; guide.checked = true; checkAddress(); },
     };
@@ -763,12 +771,14 @@ views.sources = async (main, targetId) => {
     const login = s.kind === "xtream" ? loginFields(url, s) : null;
     const save = () => api("PUT", `/sources/${s.id}`, { name: name.value, url: url.value, priority: Number(prio.value), ...login?.values() })
       .then(() => { editing.delete(s.id); return render(); }).catch(fail);
-    return h("tr", { class: "edit", "data-source-id": s.id }, h("td", { colspan: 8 }, h("div", { class: "editform" },
+    const row = h("tr", { class: "edit", "data-source-id": s.id }, h("td", { colspan: 8 }, h("div", { class: "editform" },
       h("div", { class: "formgrid" }, field("Name", name), field(login ? "Server address" : "URL", url), field("Priority", prio, "Lower numbers first")),
       login?.grid,
       h("div", { class: "formactions" },
         h("button", { class: "primary", onclick: save, text: "Save" }),
         h("button", { onclick: () => { editing.delete(s.id); draw(); }, text: "Cancel" })))));
+    row.report = (next) => login?.report(next);
+    return row;
   };
 
   const addForm = () => {
