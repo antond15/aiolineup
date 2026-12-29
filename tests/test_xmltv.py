@@ -312,7 +312,11 @@ class AssembleTests(unittest.TestCase):
             self.assertLogs(xmltv.log, "DEBUG") as logs,
         ):
             stats = xmltv.assemble([], {}, [], out_xml, out_gz, not_before=None, not_after=None)
-        self.assertEqual(logs.output, ["WARNING:aiolineup.xmltv:could not remove guide file: I/O"])
+        self.assertEqual(len(logs.output), 1)
+        self.assertRegex(
+            logs.output[0],
+            r"^WARNING:aiolineup\.xmltv:could not remove guide file: I/O at xmltv\.py:\d+$",
+        )
         self.assertEqual(stats.size_bytes, out_xml.stat().st_size)
         self.assertEqual(stats.gz_size_bytes, out_gz.stat().st_size)
 

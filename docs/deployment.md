@@ -55,7 +55,9 @@ AIOLineup writes application logs to the container's standard streams. At `LOG_L
 (the default), each final HTTP response records the socket peer IP, method, fixed route label and
 status. The peer may be the proxy. Recognized feed paths use `/feed/***/` and the feed filename.
 Unknown fields use `-`. Request and worker diagnostics use fixed messages, source IDs when
-available, and failure categories, even at `DEBUG`. Admin status can still include upstream error
+available, and the failure's category or error type, even at `DEBUG`. Unexpected, database and
+I/O failures add the file and line in AIOLineup's code, for example `EOFError at engine.py:225 >
+fetch.py:401`. The error's text is never logged. Admin status can still include upstream error
 details, with the existing Xtream password masking.
 
 ### Coolify proxy logs

@@ -34,8 +34,8 @@ Single admin with a signed session cookie (HttpOnly, SameSite=Strict, 30 days), 
 (10 failures / 15 min, in memory) per browser that has signed in before, known by a signed marker cookie
 (90 days, `Path=/api/login`, its own key), and one shared limit for all others. Client addresses are not
 used, because they depend on the proxies in front. CSRF blocked by `X-Requested-With` + same-origin, data only as a JSON body. Feeds need
-only the path token (constant-time compare against every row of `feed_tokens`). The application logs fixed route labels and failure
-categories. Configure proxy logging separately as described in [Deployment](deployment.md#logs).
+only the path token (constant-time compare against every row of `feed_tokens`). The application logs fixed route labels, and for failures
+the category or error type plus file and line, never the error's text. Configure proxy logging separately as described in [Deployment](deployment.md#logs).
 SSRF: http/https only, public
 address check on every hop unless `ALLOW_PRIVATE_SOURCES` (embedded IPv4 checked for NAT64 and similar forms), connection
 pinned to the checked addresses, ≤5 redirects, size limits during
@@ -88,7 +88,8 @@ they never identify one. `streams.url` holds `xtream://<source>/<stream>`; only 
 turns it into `BASE/live/U/P/ID.m3u8` (`.ts` without HLS). Channel lists are refreshed before
 guides. Each channel's guide order is the picked one, its own provider's, then priority. Status
 columns keep diagnostic details with the password replaced by `***`. Application logs record
-the operation, numeric source ID and failure category. 50 000 channels (17 MiB of JSON) peaked at
+the operation, numeric source ID and failure category or error type, plus file and line, never
+the error's text. 50 000 channels (17 MiB of JSON) peaked at
 29 MiB, against 26 MiB for the interpreter alone (2026-12-27, `measure_memory.py`).
 
 Output `group-title`: the playlist feed carries up to 8 categories per channel as

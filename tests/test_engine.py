@@ -1413,6 +1413,18 @@ class EngineTests(unittest.TestCase):
             )
         self.assertEqual(list(self.env.cfg.cache_dir.glob("m3u-*")), [])
 
+    def test_a_cut_off_playlist_logs_where_it_failed(self):
+        import gzip
+
+        packed = gzip.compress(PLAYLIST_A.encode())
+        self.up.content["https://a/a.m3u"] = packed[: len(packed) // 2]
+        with self.assertLogs("aiolineup", "DEBUG") as logs:
+            self.refresh(1)
+        self.assertRegex(
+            "\n".join(logs.output),
+            r"source 1 refresh failed: EOFError at engine\.py:\d+ > fetch\.py:\d+",
+        )
+
     def test_gzipped_playlist_and_decompressed_limit(self):
         import gzip
 
@@ -2195,8 +2207,10 @@ class XtreamTests(unittest.TestCase):
                     self.engine._refresh_one(src, mock.Mock(side_effect=upstream), "last_error")
                 )
             output = "\n".join(logs.output)
-            self.assertIn("source 1 refresh failed: unexpected", output)
-            self.assertIn("could not save refresh error for source 1: database", output)
+            self.assertRegex(output, r"source 1 refresh failed: RuntimeError at engine\.py:\d+")
+            self.assertRegex(
+                output, r"could not save refresh error for source 1: database at engine\.py:\d+"
+            )
             self.assertNotIn(marker, output)
             self.assertNotIn("synthetic-chained-secret", output)
 
@@ -2284,7 +2298,11 @@ class WorkerTests(unittest.TestCase):
             engine.start()
             engine._thread.join(3)
             self.assertFalse(engine._thread.is_alive())
-        self.assertEqual(logs.output, ["ERROR:aiolineup:worker stopped: database"])
+        self.assertEqual(len(logs.output), 1)
+        self.assertRegex(
+            logs.output[0],
+            r"^ERROR:aiolineup:worker stopped: database at (engine\.py:\d+ > )?engine\.py:\d+$",
+        )
         self.assertEqual(stderr.getvalue(), "")
 
     def test_requests_coalesce_and_run_serially(self):
