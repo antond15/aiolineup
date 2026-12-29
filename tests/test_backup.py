@@ -125,7 +125,8 @@ class BackupCase(unittest.TestCase):
             HEADERS,
         )
         self.assertEqual(resp.status, 200)
-        return port, resp.getheader("Set-Cookie").split(";")[0]
+        cookies = resp.headers.get_all("Set-Cookie")
+        return port, next(c for c in cookies if c.startswith("aiolineup_session=")).split(";")[0]
 
     def raw(self, port, method, path, body=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)

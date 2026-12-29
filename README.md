@@ -189,8 +189,8 @@ missing languages. You can turn this off in **Settings**.
 ## Security
 
 * The admin UI uses a signed, HttpOnly, `SameSite=Strict` session cookie, rate-limited logins
-  and CSRF checks on every change. A browser that has signed in before has its own login limit,
-  so a stranger's failed logins do not lock it out. There is a single admin account.
+  and CSRF checks on every change. Each sign-in gives that browser its own login limit for 90
+  days, so a stranger's failed logins do not lock it out. There is a single admin account.
 * Feed tokens are compared in constant time. Application logs use fixed route labels and
   failure categories. Proxies and players can record the original URLs.
   [Deployment log settings](docs/deployment.md#logs)

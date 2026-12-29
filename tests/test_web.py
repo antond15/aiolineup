@@ -1161,10 +1161,11 @@ class WebApiTests(WebCase):
             )
             resp = conn.getresponse()
             resp.read()
-            cookie = resp.getheader("Set-Cookie")
+            cookies = resp.headers.get_all("Set-Cookie")
+            cookie = next(c for c in cookies if c.startswith(web.SESSION_COOKIE + "="))
             conn.close()
             self.assertEqual(resp.status, 200)
-            self.assertNotIn("Secure", cookie)
+            self.assertNotIn("Secure", "".join(cookies))
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
             conn.request(
                 "GET",
@@ -1352,11 +1353,17 @@ class LoginLimitTests(WebCase):
         fake = mock.Mock(wraps=time)
         fake.time.side_effect = lambda: self.wall
         fake.monotonic.side_effect = lambda: self.clock
-        fake.sleep.side_effect = lambda _: None
+        fake.sleep.side_effect = self.check_unlocked
         patcher = mock.patch.object(web, "time", fake)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.sleep = fake.sleep
+
+    def check_unlocked(self, _):
+        """The delay after a failure must not hold up other logins. Another thread may hold the
+        lock for a moment; this one would wait for itself."""
+        self.assertTrue(self.app._failures_lock.acquire(timeout=2))
+        self.app._failures_lock.release()
 
     def sign_in(self, password="correct-horse", marker=None, username="admin"):
         """The response, with its cookies by name as {name: (value, attributes)}."""
@@ -1425,8 +1432,8 @@ class LoginLimitTests(WebCase):
         marker = self.marker()
         expiry, browser, sig = marker.split(".")
         session = self.app.make_session()
-        self.fail(web.LOGIN_MAX_FAILURES)
-        for bad in (
+        text = f"{expiry}.{browser}"
+        bad_markers = (
             "",
             "..",
             f"{int(expiry) + 1}.{browser}.{sig}",
@@ -1437,17 +1444,25 @@ class LoginLimitTests(WebCase):
             f"\xb2.{browser}.{sig}",
             f"{'9' * 5000}.{browser}.{sig}",
             f"{marker}.x",
+            f"{text}.{web._signature(self.app.session_key, text)}",
             session,
-        ):
+        )
+        for bad in bad_markers:
+            self.assertEqual(self.sign_in(marker=f"{web.LOGIN_COOKIE}={bad}").status, 200, bad)
+        self.fail(web.LOGIN_MAX_FAILURES)
+        for bad in bad_markers:
             self.assert_blocked(f"{web.LOGIN_COOKIE}={bad}")
-        self.wall = int(expiry) + 1
+        self.wall = int(expiry) - 1
+        self.assertEqual(self.sign_in(marker=marker).status, 200)
+        self.wall = int(expiry)
         self.assert_blocked(marker)
 
     def test_a_junk_cookie_does_not_hide_a_valid_marker(self):
         marker = self.marker()
         self.fail(web.LOGIN_MAX_FAILURES)
         name = web.LOGIN_COOKIE
-        self.assertEqual(self.sign_in(marker=f"{name}=junk; {name}={marker}").status, 200)
+        for junk in (f"{name}=junk", name):
+            self.assertEqual(self.sign_in(marker=f"{junk}; {name}={marker}").status, 200)
         self.assert_blocked("; ".join([f"{name}=junk"] * 8 + [f"{name}={marker}"]))
 
     def test_a_marker_is_not_a_session(self):

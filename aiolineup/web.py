@@ -18,8 +18,10 @@ import tempfile
 import threading
 import time
 from collections import deque
+from collections.abc import Iterable, Iterator
 from email.errors import FirstHeaderLineIsContinuationDefect, MissingHeaderBodySeparatorDefect
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import islice
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -193,12 +195,12 @@ class App:
         text = f"{int(time.time()) + LOGIN_COOKIE_TTL}.{browser or secrets.token_hex(16)}"
         return f"{text}.{_signature(self.marker_key, text)}"
 
-    def known_browser(self, markers: list[str]) -> str | None:
+    def known_browser(self, markers: Iterable[str]) -> str | None:
         """The browser id in the first valid marker. Another app on a parent domain can add junk
         cookies of the same name, so several are tried."""
-        for marker in markers[:8]:
+        for marker in islice(markers, 8):
             match = _MARKER_RE.fullmatch(marker)
-            if not match or int(match[1]) < time.time():
+            if not match or int(match[1]) <= time.time():
                 continue
             if hmac.compare_digest(match[3], _signature(self.marker_key, f"{match[1]}.{match[2]}")):
                 return match[2]
@@ -392,14 +394,16 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "Expected a JSON object.")
         return data
 
-    def cookies(self, name: str) -> list[str]:
-        """Every value sent under this name; a browser can hold several for different scopes."""
-        parts = ";".join(self.headers.get_all("Cookie") or []).split(";")
-        pairs = (part.strip().partition("=") for part in parts)
-        return [value for key, _, value in pairs if key == name]
+    def cookies(self, name: str) -> Iterator[str]:
+        """The values sent under this name; a browser can hold several for different scopes.
+        Browsers send one Cookie header, so only the first is read, which bounds the work."""
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            key, equals, value = part.strip().partition("=")
+            if equals and key == name:
+                yield value
 
     def cookie(self, name: str) -> str | None:
-        return next(iter(self.cookies(name)), None)
+        return next(self.cookies(name), None)
 
     def is_https(self) -> bool:
         if self.app.cfg.secure_cookies is not None:
