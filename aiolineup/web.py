@@ -48,6 +48,7 @@ def _version_assets(html: bytes) -> bytes:
 
 SESSION_COOKIE = "aiolineup_session"
 SESSION_TTL = 30 * 86400
+_SESSION_RE = re.compile(r"([0-9]{1,12})\.([A-Za-z0-9_-]{43})")
 # Marks a browser that has signed in before, so that it gets its own failure limit. It proves
 # nothing else: a session is still needed for everything.
 LOGIN_COOKIE = "aiolineup_login"
@@ -181,12 +182,10 @@ class App:
         return f"{expiry}.{_signature(self.session_key, expiry)}"
 
     def check_session(self, value: str | None) -> bool:
-        if not value or "." not in value:
+        match = _SESSION_RE.fullmatch(value or "")
+        if not match or int(match[1]) < time.time():
             return False
-        expiry, sig = value.split(".", 1)
-        if not expiry.isdigit() or int(expiry) < time.time():
-            return False
-        return hmac.compare_digest(sig, _signature(self.session_key, expiry))
+        return hmac.compare_digest(match[2], _signature(self.session_key, match[1]))
 
     # ------------------------------------------------------------ login limits
 
@@ -388,7 +387,7 @@ class Handler(BaseHTTPRequestHandler):
         self._body_read = True
         try:
             data = json.loads(raw or b"{}")
-        except ValueError:  # bad JSON, bad UTF-8 or an over-long number
+        except (ValueError, RecursionError):  # bad JSON or UTF-8, a huge number, deep nesting
             raise HTTPError(400, "Invalid JSON.") from None
         if not isinstance(data, dict):
             raise HTTPError(400, "Expected a JSON object.")

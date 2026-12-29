@@ -174,6 +174,20 @@ class WebTests(WebCase):
         resp, _ = self.request("GET", "/api/overview", cookie="aiolineup_session=9999999999.AAAA")
         self.assertEqual(resp.status, 401)
 
+    def test_malformed_session_cookies_are_refused(self):
+        sig = "A" * 43
+        for value in ("", ".", f"\xb2.{sig}", f"{'9' * 5000}.{sig}", f"9999999999.{sig[1:]}\xe9"):
+            cookie = f"{web.SESSION_COOKIE}={value}"
+            resp, _ = self.request("GET", "/api/overview", cookie=cookie)
+            self.assertEqual(resp.status, 401, value[:20])
+
+    def test_deeply_nested_json_is_refused(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(conn.close)
+        headers = {"X-Requested-With": "aiolineup", "Content-Type": "application/json"}
+        conn.request("POST", "/api/login", body=b"[" * 200_000, headers=headers)
+        self.assertEqual(conn.getresponse().status, 400)
+
     def test_csrf_protection(self):
         cookie = self.login()
         resp, _ = self.request("POST", "/api/refresh", {}, cookie=cookie)
