@@ -210,8 +210,8 @@ Details are in [docs/features.md](docs/features.md#security).
 
 ## Resource use
 
-Guides are streamed and filtered as they are read, never loaded whole. In one measurement
-(2026-12-26), the filtering pass over a 480 MiB guide peaked at 23 MiB of memory. A running instance idles at
+Guides are streamed and filtered as they are read, never loaded whole. In one measurement,
+the filtering pass over a 480 MiB guide peaked at 23 MiB of memory. A running instance idles at
 around 40 MiB, and its background worker sleeps between jobs. Small servers handle it fine.
 `scripts/measure_memory.py` measures peak memory for your own guides.
 
@@ -245,7 +245,7 @@ aiolineup/   config, db (SQLite), fetch (hardened HTTP), m3u, xtream, xmltv (str
               static/ (UI)
 tests/        unittest suites
 scripts/      measure_memory.py
-docs/         features, technical plan, deployment
+docs/         features, deployment
 ```
 
 ## License

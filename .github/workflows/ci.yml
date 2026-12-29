@@ -1,12 +1,10 @@
 name: CI
 
-# CI runs on demand: one commit is pushed to a temporary ci/<level>/... branch, which is deleted
-# again. Pushing dev starts nothing; main only moves to a commit with a green full run.
-# Levels, chosen by each job's `if:`: small = check, lint and tests; full = every job. There is no
-# end-to-end job, so flow runs the same jobs as small.
+# CI runs only for temporary ci/ branches, which are deleted afterwards. Pushing dev or main starts
+# nothing. The Docker build runs only for ci/full/ branches.
 on:
   push:
-    branches: ['ci/small/*', 'ci/flow/*', 'ci/full/*']
+    branches: ['ci/**']
 
 permissions:
   contents: read
@@ -16,10 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 # Jobs run in parallel. Within a job, later steps run even when an earlier check fails, so one
-# push reports every failure. Commands follow the README's Development commands (standard library
-# only: nothing to install or audit; Ruff runs through uvx, pinned, and is not shipped). Keep the
-# level selection on jobs, not steps, so that a skipped job stays visible. Actions are pinned to a
-# commit, with its version in the comment; update both together.
+# push reports every failure. Commands follow the README's Development section. Ruff runs through
+# uvx, pinned, and is not shipped. Actions are pinned to a commit, with its version in the comment;
+# update both together.
 jobs:
   static:
     name: Check

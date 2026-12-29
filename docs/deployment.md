@@ -91,16 +91,9 @@ AIOStreams and players may also record feed or direct playback URLs.
    [Coolify Caddy configuration](https://coolify.io/docs/core/networking/proxy/caddy/overview)
    [Caddy log_skip](https://caddyserver.com/docs/caddyfile/directives/log_skip)
 
-Verify in an isolated proxy and app setup with synthetic data before relying on the settings.
-Use a unique fake feed token and query marker, and check both raw and percent-encoded forms.
-Exercise successful and refused feeds, HTTP redirects, HTTPS, malformed requests and
-proxy-generated errors. Check the application output separately from proxy access logs,
-proxy error and debug output, and downstream collectors. Check the runtime log level used in
-production as well as any debug logging you intend to use. As positive controls, confirm
-AIOLineup emits its fixed route and status and that an unrelated route with access logging
-enabled still reaches the expected proxy sink. Check response statuses too, so a dropped
-request cannot pass the test. Treat unsupported settings, untested outputs and routes that
-bypass the configured handler as uncovered until verified.
+Then test the settings: request a feed URL with a made-up token over HTTP and HTTPS and search
+the proxy's access, error and debug logs, and any log collector, for that token. It should not
+appear in any of them, while requests to your other sites are still logged.
 
 ## Backups
 
@@ -139,7 +132,7 @@ Settings → Backup keeps the admin's own work as one JSON file (manual backups 
   you rebuild a lost server, or the old links work again. The tvg-ids in the feeds follow the order
   channels were added, which the file keeps (`added_at`), so they survive.
 - **Memory:** `scripts/measure_memory.py <backup.json>` runs the import and an export into a
-  throwaway database. In one measurement (2026-12-26), an 11.9 MiB file of 213 000 one-word
+  throwaway database. In one measurement, an 11.9 MiB file of 213 000 one-word
   category rows peaked at 114 MiB RSS (interpreter baseline 26 MiB) and took 2.0 s to read, check
   and apply. This is one measurement, not a worst case; the container's limit is 256 MiB. Rows are
   held as tuples and each section of the parsed file is freed once it is checked.
