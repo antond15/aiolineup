@@ -41,7 +41,10 @@ class FindTests(unittest.TestCase):
     def test_every_name_opens(self):
         names = timezones.names()
         self.assertIn("Europe/Prague", names)
+        self.assertIn("UTC", names)
         self.assertEqual(names, sorted(names))
+        self.assertNotIn("Etc/GMT+2", names)
+        self.assertEqual(timezones.find("Etc/GMT+2"), "Etc/GMT+2")  # a provider may send it
         for name in set(timezones._catalogue().values()):
             zoneinfo.ZoneInfo(name)
 

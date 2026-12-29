@@ -29,8 +29,8 @@ def _catalogue() -> dict[str, str]:
 
 
 def names() -> list[str]:
-    """The current names, for suggestions."""
-    return sorted(set(_catalogue().values()))
+    """The current names, for suggestions. Not Etc/GMT+2 and the like: it means UTC-2."""
+    return sorted(n for n in set(_catalogue().values()) if not n.startswith("Etc/"))
 
 
 def find(name: str) -> str | None:

@@ -13,6 +13,7 @@ from aiolineup.db import SCHEMA_VERSION, Database, _Conn
 V5_SCHEMA = (Path(__file__).parent / "fixtures" / "schema_v5.sql").read_text()
 V6_SCHEMA = (Path(__file__).parent / "fixtures" / "schema_v6.sql").read_text()
 V7_SCHEMA = (Path(__file__).parent / "fixtures" / "schema_v7.sql").read_text()
+V9_SCHEMA = (Path(__file__).parent / "fixtures" / "schema_v9.sql").read_text()
 # The columns of `sources` up to v7. v8 adds more, so rows are compared on these.
 V7_SOURCE_COLUMNS = (
     "id, kind, name, url, enabled, priority, created_at, last_attempt, last_success, last_error,"
@@ -928,12 +929,11 @@ class V9MigrationTests(unittest.TestCase):
 
     @staticmethod
     def v9_file(tmp: str) -> Path:
-        """What v9 left: today's file without the column, with a source of each kind."""
+        """A database as a real v9 install has it, with a playlist and a provider."""
         path = Path(tmp) / "aiolineup.db"
-        Database(path).close()
         conn = _raw(path)
+        conn.executescript(V9_SCHEMA)
         with conn:
-            conn.execute("ALTER TABLE sources DROP COLUMN timezone")
             conn.executemany(
                 "INSERT INTO sources (id, kind, name, url, created_at, username, password,"
                 " provider_key, use_guide, account) VALUES (?, ?, ?, ?, 1.5, ?, ?, ?, ?, ?)",
