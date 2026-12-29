@@ -98,7 +98,8 @@ bypass the configured handler as uncovered until verified.
 All state is in the data volume (`/data`): the SQLite database (sources, selections, EPG
 mappings, settings), `feed_token` if generated, `session_secret`, cached raw guides and the
 generated feeds. A refresh cannot rebuild the database or these secrets: a lost `feed_token`
-changes the feed URLs, and a lost `session_secret` only signs you out.
+changes the feed URLs, and a lost `session_secret` only signs you out and
+forgets the browsers that have signed in before.
 
 Settings → Backup keeps the admin's own work as one JSON file (manual backups only):
 

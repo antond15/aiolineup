@@ -10,6 +10,7 @@ import ssl
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 from urllib.parse import quote
 
@@ -65,10 +66,11 @@ class WebCase(unittest.TestCase):
             {"X-Requested-With": "aiolineup"},
         )
         self.assertEqual(resp.status, 200)
-        cookie = resp.getheader("Set-Cookie")
-        self.assertIn("HttpOnly", cookie)
-        self.assertIn("SameSite=Strict", cookie)
-        return cookie.split(";")[0]
+        cookies = resp.headers.get_all("Set-Cookie")
+        for cookie in cookies:
+            self.assertIn("HttpOnly", cookie)
+            self.assertIn("SameSite=Strict", cookie)
+        return next(c for c in cookies if c.startswith(web.SESSION_COOKIE + "=")).split(";")[0]
 
 
 class WebTests(WebCase):
@@ -156,8 +158,10 @@ class WebTests(WebCase):
                     {"username": "admin", "password": "correct-horse"},
                     headers,
                 )
-            flags = [f.strip() for f in resp.getheader("Set-Cookie").split(";")]
-            self.assertEqual("Secure" in flags, secure, (override, proto))
+            cookies = resp.headers.get_all("Set-Cookie")
+            self.assertEqual(len(cookies), 2)
+            for cookie in cookies:
+                self.assertEqual("Secure" in cookie.split("; "), secure, (override, proto))
 
     def test_password_change_ends_existing_sessions(self):
         token = self.server.app.make_session()
@@ -1027,21 +1031,6 @@ class WebApiTests(WebCase):
         _, out = self.call("GET", "/api/epg")
         self.assertTrue(out["epg_pending"])
 
-    def test_login_is_rate_limited(self):
-        app = self.server.app
-        self.addCleanup(app._failures.clear)
-        with mock.patch.object(web.time, "sleep"):
-            for _ in range(web.LOGIN_MAX_FAILURES):
-                resp, _ = self.request(
-                    "POST", "/api/login", {"username": "admin", "password": "no"}, H
-                )
-                self.assertEqual(resp.status, 401)
-            # Locked out: even the right password is refused.
-            resp, _ = self.request(
-                "POST", "/api/login", {"username": "admin", "password": "correct-horse"}, H
-            )
-            self.assertEqual(resp.status, 429)
-
     def test_oversized_body_refused_before_reading(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         conn.putrequest("POST", "/api/login")
@@ -1350,6 +1339,199 @@ class WebApiTests(WebCase):
         _, out = self.call("GET", "/api/channel?key=id:a1")
         repeats = [s["url_repeat"] for s in out["feed_streams"] if "|User-Agent=" in s["url"]]
         self.assertEqual(repeats, [False, True])
+
+
+class LoginLimitTests(WebCase):
+    """Browsers that signed in before have their own failure limit; all others share one."""
+
+    def setUp(self):
+        self.app = self.server.app
+        self.app._failures.clear()
+        self.addCleanup(self.app._failures.clear)
+        self.wall, self.clock = time.time(), 1000.0
+        fake = mock.Mock(wraps=time)
+        fake.time.side_effect = lambda: self.wall
+        fake.monotonic.side_effect = lambda: self.clock
+        fake.sleep.side_effect = lambda _: None
+        patcher = mock.patch.object(web, "time", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.sleep = fake.sleep
+
+    def sign_in(self, password="correct-horse", marker=None, username="admin"):
+        """The response, with its cookies by name as {name: (value, attributes)}."""
+        cookie = marker if marker is None or "=" in marker else f"{web.LOGIN_COOKIE}={marker}"
+        body = {"username": username, "password": password}
+        resp, data = self.request("POST", "/api/login", body, H, cookie)
+        resp.cookies, resp.error = {}, json.loads(data).get("error")
+        for line in resp.headers.get_all("Set-Cookie") or []:
+            pair, *flags = line.split("; ")
+            name, _, value = pair.partition("=")
+            resp.cookies[name] = (value, set(flags))
+        return resp
+
+    def marker(self, old=None):
+        resp = self.sign_in(marker=old)
+        self.assertEqual(resp.status, 200)
+        return resp.cookies[web.LOGIN_COOKIE][0]
+
+    def fail(self, times, marker=None):
+        for _ in range(times):
+            self.assertEqual(self.sign_in("no", marker).status, 401)
+
+    def assert_blocked(self, marker=None):
+        resp = self.sign_in(marker=marker)
+        self.assertEqual(resp.status, 429)
+        self.assertEqual(resp.error, "Too many failed logins. Try again in a few minutes.")
+        self.assertIsNone(resp.getheader("Retry-After"))
+        self.assertEqual(resp.cookies, {})
+
+    def test_strangers_share_a_limit_that_spares_known_browsers(self):
+        marker = self.marker()
+        self.fail(web.LOGIN_MAX_FAILURES)
+        self.assert_blocked()
+        self.assertEqual(self.sign_in(marker=marker).status, 200)
+
+    def test_known_browsers_have_separate_limits(self):
+        first, second = self.marker(), self.marker()
+        self.fail(web.LOGIN_MAX_FAILURES, first)
+        self.assert_blocked(first)
+        self.assertEqual(self.sign_in(marker=second).status, 200)
+        self.assertEqual(self.sign_in().status, 200)
+
+    def test_failures_expire_one_by_one(self):
+        start = self.clock
+        self.fail(5)
+        self.clock = start + 600
+        self.fail(5)
+        self.clock = start + web.LOGIN_WINDOW - 1
+        self.assert_blocked()  # and this retry does not extend the wait
+        self.clock = start + web.LOGIN_WINDOW + 1
+        self.fail(5)
+        self.assert_blocked()
+
+    def test_signing_in_keeps_the_browser_and_its_failures(self):
+        marker = self.marker()
+        self.fail(web.LOGIN_MAX_FAILURES - 1, marker)
+        self.wall += 86400
+        renewed = self.marker(marker)
+        self.assertEqual(renewed.split(".")[1], marker.split(".")[1])
+        self.assertEqual(int(renewed.split(".")[0]), int(marker.split(".")[0]) + 86400)
+        self.fail(1, renewed)
+        self.assert_blocked(renewed)
+        self.assert_blocked(marker)
+
+    def test_invalid_markers_use_the_shared_limit(self):
+        marker = self.marker()
+        expiry, browser, sig = marker.split(".")
+        session = self.app.make_session()
+        self.fail(web.LOGIN_MAX_FAILURES)
+        for bad in (
+            "",
+            "..",
+            f"{int(expiry) + 1}.{browser}.{sig}",
+            f"{expiry}.{'0' * 32}.{sig}",
+            f"{expiry}.{browser}.{'A' * 43}",
+            f"{expiry}.{browser}.{sig}\xe9",
+            f"{expiry}.{browser}.{sig[:-1]}\xe9",
+            f"\xb2.{browser}.{sig}",
+            f"{'9' * 5000}.{browser}.{sig}",
+            f"{marker}.x",
+            session,
+        ):
+            self.assert_blocked(f"{web.LOGIN_COOKIE}={bad}")
+        self.wall = int(expiry) + 1
+        self.assert_blocked(marker)
+
+    def test_a_junk_cookie_does_not_hide_a_valid_marker(self):
+        marker = self.marker()
+        self.fail(web.LOGIN_MAX_FAILURES)
+        name = web.LOGIN_COOKIE
+        self.assertEqual(self.sign_in(marker=f"{name}=junk; {name}={marker}").status, 200)
+        self.assert_blocked("; ".join([f"{name}=junk"] * 8 + [f"{name}={marker}"]))
+
+    def test_a_marker_is_not_a_session(self):
+        marker = self.marker()
+        expiry, browser, sig = marker.split(".")
+        for value in (marker, f"{expiry}.{sig}", f"{expiry}.{browser}"):
+            self.assertFalse(self.app.check_session(value))
+            cookie = f"{web.SESSION_COOKIE}={value}; {web.LOGIN_COOKIE}={marker}"
+            self.assertEqual(self.request("GET", "/api/overview", cookie=cookie)[0].status, 401)
+
+    def test_markers_survive_a_restart_but_not_a_password_change(self):
+        marker = self.marker()
+        browser = marker.split(".")[1]
+        self.fail(web.LOGIN_MAX_FAILURES, marker)
+        restarted = web.App(self.env.cfg, self.env.engine)
+        self.assertEqual(restarted.known_browser([marker]), browser)
+        self.assertTrue(restarted.check_login("admin", "correct-horse", browser))
+        cfg = dataclasses.replace(self.env.cfg, admin_password="another-horse")
+        self.assertIsNone(web.App(cfg, self.env.engine).known_browser([marker]))
+
+    def test_cookie_attributes(self):
+        for proto, secure in (("http", set()), ("https", {"Secure"})):
+            cfg = dataclasses.replace(self.env.cfg, secure_cookies=proto == "https")
+            with mock.patch.object(self.app, "cfg", cfg):
+                cookies = self.sign_in().cookies
+            common = {"HttpOnly", "SameSite=Strict"} | secure
+            self.assertEqual(
+                {name: flags for name, (_, flags) in cookies.items()},
+                {
+                    web.SESSION_COOKIE: common | {"Path=/", "Max-Age=2592000"},
+                    web.LOGIN_COOKIE: common | {"Path=/api/login", "Max-Age=7776000"},
+                },
+            )
+        self.assertEqual(self.sign_in("no").cookies, {})
+
+    def test_signing_out_keeps_the_marker(self):
+        resp, _ = self.request("POST", "/api/logout", {}, H, self.login())
+        cookies = resp.headers.get_all("Set-Cookie")
+        self.assertEqual(len(cookies), 1)
+        self.assertTrue(cookies[0].startswith(f"{web.SESSION_COOKIE}=;"), cookies)
+
+    def test_text_that_is_not_utf8_is_a_failed_login(self):
+        for _ in range(web.LOGIN_MAX_FAILURES // 2):
+            self.assertEqual(self.sign_in("\ud800").status, 401)
+            self.assertEqual(self.sign_in(username="\ud800").status, 401)
+        self.assertEqual(self.sleep.call_count, web.LOGIN_MAX_FAILURES)
+        self.assert_blocked()
+        self.assertEqual(self.sleep.call_count, web.LOGIN_MAX_FAILURES)  # refused without a wait
+
+    def test_only_recent_failures_are_kept_in_memory(self):
+        marker = self.marker()
+        self.assertEqual(self.app._failures, {})
+        self.fail(1, marker)
+        self.assertEqual(list(self.app._failures), [marker.split(".")[1]])
+        self.clock += web.LOGIN_WINDOW + 1
+        self.assertEqual(self.sign_in().status, 200)
+        self.assertEqual(self.app._failures, {})
+
+    def test_simultaneous_guesses_stay_within_the_limit(self):
+        guesses = 24
+        barrier = threading.Barrier(guesses)
+        compared = []
+        real = web.hmac.compare_digest
+
+        def slow_compare(a, b):
+            compared.append(b)
+            time.sleep(0.01)  # long enough for every other guess to pass an unlocked check
+            return real(a, b)
+
+        def guess(_):
+            barrier.wait(10)
+            try:
+                return self.app.check_login("admin", "no")
+            except web.HTTPError as exc:
+                return exc.status
+
+        with (
+            mock.patch.object(web.hmac, "compare_digest", slow_compare),
+            ThreadPoolExecutor(guesses) as pool,
+        ):
+            results = list(pool.map(guess, range(guesses)))
+        self.assertEqual(results.count(False), web.LOGIN_MAX_FAILURES)
+        self.assertEqual(results.count(429), guesses - web.LOGIN_MAX_FAILURES)
+        self.assertEqual(compared.count(b"correct-horse"), web.LOGIN_MAX_FAILURES)
 
 
 class XtreamSourceTests(WebCase):

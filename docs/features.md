@@ -150,7 +150,10 @@ The README gives the overview. This page lists the exact rules the service follo
 ## Security
 
 * **Admin UI:** signed session cookie (HttpOnly, `SameSite=Strict`, 30 days). Logins are
-  rate-limited to 10 failures per 15 minutes. Every change needs an `X-Requested-With` header,
+  rate-limited to 10 failures per 15 minutes. A sign-in also leaves a signed marker cookie for 90
+  days, which signs nobody in: it gives that browser a limit of its own, while all browsers
+  without one share a single limit. Signing out keeps the marker, and changing the admin password
+  ends all markers. Every change needs an `X-Requested-With` header,
   and requests from another origin are refused, which blocks CSRF. Data is accepted only as a
   JSON body sent as `application/json`, and an unclear body length is refused.
 * **Feeds:** only the token in the path is needed, so clients can fetch without logging in.

@@ -31,7 +31,9 @@ See the Development section of the [README](../README.md) (layout block).
 ## Security
 
 Single admin with a signed session cookie (HttpOnly, SameSite=Strict, 30 days), login rate limit
-(10 failures / 15 min), CSRF blocked by `X-Requested-With` + same-origin, data only as a JSON body. Feeds need
+(10 failures / 15 min, in memory) per browser that has signed in before, known by a signed marker cookie
+(90 days, `Path=/api/login`, its own key), and one shared limit for all others. Client addresses are not
+used, because they depend on the proxies in front. CSRF blocked by `X-Requested-With` + same-origin, data only as a JSON body. Feeds need
 only the path token (constant-time compare). The application logs fixed route labels and failure
 categories. Configure proxy logging separately as described in [Deployment](deployment.md#logs).
 SSRF: http/https only, public

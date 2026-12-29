@@ -100,7 +100,7 @@ ADMIN_PASSWORD="$ADMIN_PASSWORD" HOST=127.0.0.1 DATA_DIR=./data python3 -m aioli
 ## Deployment
 
 * **Put it behind HTTPS.** Run it behind any reverse proxy (Caddy, nginx, Traefik, a hosting
-  panel) that terminates TLS and forwards to port 8080. Session cookies get the `Secure` flag
+  panel) that terminates TLS and forwards to port 8080. Cookies get the `Secure` flag
   automatically when the proxy sends `X-Forwarded-Proto: https`.
 * **Set `PUBLIC_URL`** to the address your player will use, e.g. `https://iptv.example.com`.
   Without it, the URLs shown in the UI come from the request headers, and the optional guide
@@ -120,7 +120,7 @@ The container runs as a non-root user (uid 10001), listens on port 8080 and answ
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ADMIN_PASSWORD` | required | Web UI password, at least 8 characters. Changing it signs out all sessions. |
+| `ADMIN_PASSWORD` | required | Web UI password, at least 8 characters. Changing it signs out all sessions and forgets known browsers. |
 | `ADMIN_USER` | `admin` | Web UI user name. |
 | `FEED_TOKEN` | generated | Secret part of the feed URLs: at least 16 characters of `[A-Za-z0-9_-]`, e.g. from `openssl rand -hex 32`. |
 | `PUBLIC_URL` | from request headers | Public base URL, used for the feed URLs shown in the UI and the playlist's guide link. An unusable value is ignored with a warning. |
@@ -189,7 +189,8 @@ missing languages. You can turn this off in **Settings**.
 ## Security
 
 * The admin UI uses a signed, HttpOnly, `SameSite=Strict` session cookie, rate-limited logins
-  and CSRF checks on every change. There is a single admin account.
+  and CSRF checks on every change. A browser that has signed in before has its own login limit,
+  so a stranger's failed logins do not lock it out. There is a single admin account.
 * Feed tokens are compared in constant time. Application logs use fixed route labels and
   failure categories. Proxies and players can record the original URLs.
   [Deployment log settings](docs/deployment.md#logs)
@@ -211,8 +212,9 @@ around 40 MiB, and its background worker sleeps between jobs. Small servers hand
 
 * One admin user, no user management.
 * Xtream providers bring live TV only: no films, series or catch-up.
-* The login rate limit is shared by all clients: after repeated failed logins, even the correct
-  password is refused until the window passes.
+* Browsers that have not signed in within 90 days share one login limit. While someone keeps
+  guessing passwords, a new device, a private window or a browser with cleared cookies can be
+  refused even with the correct password. Restarting the app clears the count.
 * Guide matching is by id, plus manual mappings. Name similarity is only ever a suggestion.
 * Automatic language lookup only covers iptv-org-style ids. Other playlists need
   `tvg-language`.

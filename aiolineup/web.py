@@ -11,6 +11,7 @@ import logging
 import mimetypes
 import os
 import re
+import secrets
 import shutil
 import sys
 import tempfile
@@ -45,6 +46,11 @@ def _version_assets(html: bytes) -> bytes:
 
 SESSION_COOKIE = "aiolineup_session"
 SESSION_TTL = 30 * 86400
+# Marks a browser that has signed in before, so that it gets its own failure limit. It proves
+# nothing else: a session is still needed for everything.
+LOGIN_COOKIE = "aiolineup_login"
+LOGIN_COOKIE_TTL = 90 * 86400
+_MARKER_RE = re.compile(r"([0-9]{1,12})\.([0-9a-f]{32})\.([A-Za-z0-9_-]{43})")
 MAX_BODY = 1024 * 1024
 MAX_CONNECTIONS = 32
 LOGIN_WINDOW = 15 * 60
@@ -144,6 +150,11 @@ class HTTPError(Exception):
         self.message = message
 
 
+def _signature(key: bytes, text: str) -> str:
+    digest = hmac.new(key, text.encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
 class App:
     def __init__(self, cfg: Config, engine: Engine):
         self.cfg = cfg
@@ -154,15 +165,18 @@ class App:
         self.session_key = hmac.new(
             secret.encode(), cfg.admin_password.encode(), hashlib.sha256
         ).digest()
-        self._failures: deque[float] = deque()
+        # Its own key, so a marker can never pass as a session or the other way round.
+        self.marker_key = hmac.new(self.session_key, b"login marker", hashlib.sha256).digest()
+        # Recent failure times per known browser; None is the limit all other browsers share.
+        # Browser ids need a valid marker, so strangers cannot add entries.
+        self._failures: dict[str | None, deque[float]] = {}
         self._failures_lock = threading.Lock()
 
     # ------------------------------------------------------------ sessions
 
     def make_session(self) -> str:
         expiry = str(int(time.time()) + SESSION_TTL)
-        sig = hmac.new(self.session_key, expiry.encode(), hashlib.sha256).digest()
-        return expiry + "." + base64.urlsafe_b64encode(sig).decode().rstrip("=")
+        return f"{expiry}.{_signature(self.session_key, expiry)}"
 
     def check_session(self, value: str | None) -> bool:
         if not value or "." not in value:
@@ -170,28 +184,47 @@ class App:
         expiry, sig = value.split(".", 1)
         if not expiry.isdigit() or int(expiry) < time.time():
             return False
-        expected = (
-            base64.urlsafe_b64encode(
-                hmac.new(self.session_key, expiry.encode(), hashlib.sha256).digest()
-            )
-            .decode()
-            .rstrip("=")
-        )
-        return hmac.compare_digest(sig, expected)
+        return hmac.compare_digest(sig, _signature(self.session_key, expiry))
 
-    def check_login(self, user: str, password: str) -> bool:
+    # ------------------------------------------------------------ login limits
+
+    def make_marker(self, browser: str | None) -> str:
+        """The marker cookie. A known browser keeps its id, or signing in would reset its limit."""
+        text = f"{int(time.time()) + LOGIN_COOKIE_TTL}.{browser or secrets.token_hex(16)}"
+        return f"{text}.{_signature(self.marker_key, text)}"
+
+    def known_browser(self, markers: list[str]) -> str | None:
+        """The browser id in the first valid marker. Another app on a parent domain can add junk
+        cookies of the same name, so several are tried."""
+        for marker in markers[:8]:
+            match = _MARKER_RE.fullmatch(marker)
+            if not match or int(match[1]) < time.time():
+                continue
+            if hmac.compare_digest(match[3], _signature(self.marker_key, f"{match[1]}.{match[2]}")):
+                return match[2]
+        return None
+
+    def check_login(self, user: str, password: str, browser: str | None = None) -> bool:
+        # One lock over check, comparison and record: simultaneous guesses cannot slip past.
         with self._failures_lock:
-            now = time.time()
-            while self._failures and self._failures[0] < now - LOGIN_WINDOW:
-                self._failures.popleft()
-            if len(self._failures) >= LOGIN_MAX_FAILURES:
+            now = time.monotonic()
+            for key, times in list(self._failures.items()):
+                while times and times[0] <= now - LOGIN_WINDOW:
+                    times.popleft()
+                if not times:
+                    del self._failures[key]
+            if len(self._failures.get(browser, ())) >= LOGIN_MAX_FAILURES:
                 raise HTTPError(429, "Too many failed logins. Try again in a few minutes.")
-        ok_user = hmac.compare_digest(user.encode(), self.cfg.admin_user.encode())
-        ok_pass = hmac.compare_digest(password.encode(), self.cfg.admin_password.encode())
-        if ok_user and ok_pass:
-            return True
-        with self._failures_lock:
-            self._failures.append(time.time())
+            # JSON can hold lone surrogates, which plain UTF-8 refuses to encode.
+            ok_user = hmac.compare_digest(
+                user.encode("utf-8", "surrogatepass"), self.cfg.admin_user.encode()
+            )
+            ok_pass = hmac.compare_digest(
+                password.encode("utf-8", "surrogatepass"), self.cfg.admin_password.encode()
+            )
+            if ok_user and ok_pass:
+                return True
+            self._failures.setdefault(browser, deque()).append(now)
         time.sleep(0.5)
         return False
 
@@ -295,7 +328,8 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in SECURITY_HEADERS.items():
             self.send_header(k, v)
         for k, v in extra.items():
-            self.send_header(k, v)
+            for value in v if isinstance(v, list) else [v]:  # a list repeats the header
+                self.send_header(k, value)
         self.end_headers()
 
     def send_json(self, data, status: int = 200, extra: dict | None = None):
@@ -358,12 +392,14 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "Expected a JSON object.")
         return data
 
+    def cookies(self, name: str) -> list[str]:
+        """Every value sent under this name; a browser can hold several for different scopes."""
+        parts = ";".join(self.headers.get_all("Cookie") or []).split(";")
+        pairs = (part.strip().partition("=") for part in parts)
+        return [value for key, _, value in pairs if key == name]
+
     def cookie(self, name: str) -> str | None:
-        for part in (self.headers.get("Cookie") or "").split(";"):
-            k, _, v = part.strip().partition("=")
-            if k == name:
-                return v
-        return None
+        return next(iter(self.cookies(name)), None)
 
     def is_https(self) -> bool:
         if self.app.cfg.secure_cookies is not None:
@@ -562,12 +598,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_login(self):
         data = self.read_json()
-        if not self.app.check_login(str(data.get("username", "")), str(data.get("password", ""))):
+        app = self.app
+        browser = app.known_browser(self.cookies(LOGIN_COOKIE))
+        if not app.check_login(
+            str(data.get("username", "")), str(data.get("password", "")), browser
+        ):
             raise HTTPError(401, "Wrong username or password.")
-        cookie = f"{SESSION_COOKIE}={self.app.make_session()}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL}"
-        if self.is_https():
-            cookie += "; Secure"
-        self.send_json({"ok": True}, extra={"Set-Cookie": cookie})
+        flags = "HttpOnly; SameSite=Strict" + ("; Secure" if self.is_https() else "")
+        cookies = [
+            f"{SESSION_COOKIE}={app.make_session()}; Path=/; Max-Age={SESSION_TTL}; {flags}",
+            f"{LOGIN_COOKIE}={app.make_marker(browser)}; Path=/api/login;"
+            f" Max-Age={LOGIN_COOKIE_TTL}; {flags}",
+        ]
+        self.send_json({"ok": True}, extra={"Set-Cookie": cookies})
 
     def api_logout(self):
         self.send_json(
