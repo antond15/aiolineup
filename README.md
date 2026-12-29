@@ -199,7 +199,7 @@ missing languages. You can turn this off in **Settings**.
   and CSRF checks on every change. Each sign-in gives that browser its own login limit for 90
   days, so a stranger's failed logins do not lock it out. There is a single admin account.
 * Feed tokens are compared in constant time. Application logs use fixed route labels. Failures
-  are logged as a category or error type, plus file and line, never the error's text. Proxies and players can record the original URLs.
+  are logged as a category or error type, some with file and line, never the error's text. Proxies and players can record the original URLs.
   [Deployment log settings](docs/deployment.md#logs)
 * Upstream fetches are limited to public http/https addresses, checked on every redirect and
   pinned against DNS rebinding, with size and time limits.

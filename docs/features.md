@@ -162,7 +162,7 @@ The README gives the overview. This page lists the exact rules the service follo
 * **Feeds:** only the token in the path is needed, so clients can fetch without logging in.
   Tokens are compared in constant time. Application access logs use fixed route labels,
   such as `/feed/***/playlist.m3u`, with no query strings. Application failure logs name the
-  category or error type, plus file and line, never the error's text. Proxies and players can record the original URLs. [Deployment log settings](deployment.md#logs)
+  category or error type, some with file and line, never the error's text. Proxies and players can record the original URLs. [Deployment log settings](deployment.md#logs)
 * **Upstream fetching (SSRF):**
   * Only `http`/`https` URLs without embedded credentials are allowed.
   * Every hop, redirects included, is resolved and refused if any of its addresses is
