@@ -108,9 +108,11 @@ def _login_text(value: Any, what: str) -> str:
 
 def time_zone(value: Any) -> str | None:
     """The admin's own time zone for a provider; empty or null = what the provider reports."""
-    if value is None or not _require_text(value, "Time zone").strip():
+    if value is None or value == "":
         return None
-    name = timezones.find(value)
+    value = _require_text(value, "Time zone")
+    # Measured before anything copies it: a backup file can bring megabytes of text.
+    name = timezones.find(value) if len(value) <= 64 else None
     if name is None:
         raise ValueError("This time zone is not known. Enter one such as Europe/Prague.")
     return name

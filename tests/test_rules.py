@@ -144,9 +144,9 @@ class XtreamFieldsTests(unittest.TestCase):
 
     def test_time_zone(self):
         self.assertEqual(self.edit(timezone="europe/prague"), {"timezone": "Europe/Prague"})
-        for empty in ("", "  ", None):
+        for empty in ("", None):
             self.assertEqual(self.edit(timezone=empty), {"timezone": None})
-        for bad in ("Europe/Nowhere", "../x", 5, True, "\ud800"):
+        for bad in ("Europe/Nowhere", "../x", 5, True, "\ud800", "x" * 65, " " * 65):
             with (
                 self.subTest(ascii(bad)),
                 self.assertRaisesRegex(ValueError, "Time zone|time zone"),
