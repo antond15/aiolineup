@@ -60,6 +60,11 @@ LOGIN_WINDOW = 15 * 60
 LOGIN_MAX_FAILURES = 10
 BULK_LIMIT = 2000
 _FEED_RE = re.compile(r"^/feed/([^/]+)/(playlist\.m3u|epg\.xml|epg\.xml\.gz)$")
+_CATCHUP_RE = re.compile(r"/feed/([^/]+)/catchup/([1-9][0-9]{0,17})/([1-9][0-9]{0,17})\.(ts|m3u8)")
+_UNIX_SECONDS_RE = re.compile(r"[0-9]{1,11}")
+_YEAR_2000 = 946684800
+# The first line of a built playlist that holds catch-up placeholders (engine.build_playlist).
+_PLACEHOLDER_LINE_RE = re.compile(rb"#EXTM3U ([0-9a-f]{64}) ([0-9]{10})\n")
 _SOURCE_ROUTE = re.compile(r"/sources/(\d+)(/refresh)?")
 _LOG_METHODS = {method: method for method in ("GET", "HEAD", "POST", "PUT", "DELETE")}
 _LOG_FEEDS = {name: f"/feed/***/{name}" for name in ("playlist.m3u", "epg.xml", "epg.xml.gz")}
@@ -103,9 +108,10 @@ def _route_label(target: str) -> str:
         raw_path = urlsplit(target).path
     except ValueError:
         return "-"
-    if match := _FEED_RE.fullmatch(raw_path):
+    feed, catchup = _FEED_RE.fullmatch(raw_path), _CATCHUP_RE.fullmatch(raw_path)
+    if match := feed or catchup:
         if re.fullmatch(r"[A-Za-z0-9_-]+", match[1]) and not re.search(r"[\x00-\x20\x7f]", target):
-            return _LOG_FEEDS[match[2]]
+            return _LOG_FEEDS[match[2]] if feed else "/feed/***/catchup"
     path = unquote(raw_path)
     if path.startswith("/api/") and (match := _SOURCE_ROUTE.fullmatch(path[4:])):
         return "/api/sources/:id/refresh" if match[2] else "/api/sources/:id"
@@ -468,6 +474,8 @@ class Handler(BaseHTTPRequestHandler):
             m = _FEED_RE.match(parts.path)
             if m and method == "GET":
                 return self.serve_feed(m.group(1), m.group(2))
+            if (m := _CATCHUP_RE.fullmatch(parts.path)) and method == "GET":
+                return self.serve_catchup(*m.groups(), query)
             if path.startswith("/api/"):
                 return self.api(method, path[4:], query)
             if method == "GET":
@@ -521,13 +529,21 @@ class Handler(BaseHTTPRequestHandler):
             st = os.fstat(fh.fileno())
             size, tag = st.st_size, f"{st.st_mtime_ns:x}-{st.st_size:x}"
             first, start = b"", 0
+            placeholder, count = b"", 0  # catch-up addresses waiting for this reader's token
             if name == "playlist.m3u":
                 # The first line can hold the reader's own token, so it is written per request
                 # and the file holds none: a replaced token never lives on in it.
                 first = self._playlist_header(token)
-                start = len(fh.readline())
+                built = fh.readline()
+                start = len(built)
                 size += len(first) - start
-                tag += f"-{hashlib.sha256(first).hexdigest()[:16]}"
+                own = first
+                if match := _PLACEHOLDER_LINE_RE.fullmatch(built):
+                    placeholder, count = match[1], int(match[2])
+                if count:
+                    size += count * (len(token) - len(placeholder))
+                    own += token.encode()
+                tag += f"-{hashlib.sha256(own).hexdigest()[:16]}"
             etag = f'"{tag}"'
             extra["ETag"] = etag
             extra["Last-Modified"] = self.date_time_string(int(st.st_mtime))
@@ -539,12 +555,59 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.wfile.write(first)
             self.wfile.flush()
+            if count:
+                # Whole lines, so no placeholder is split between two batches.
+                while batch := fh.readlines(256 * 1024):
+                    self.wfile.write(b"".join(batch).replace(placeholder, token.encode()))
+                return
             try:
                 self.connection.sendfile(fh, start)
             except (AttributeError, OSError):
                 # socket.sendfile leaves the file at the offset it sent up to.
                 while chunk := fh.read(256 * 1024):
                     self.wfile.write(chunk)
+
+    def serve_catchup(
+        self, token: str, source_id: str, stream_id: str, ext: str, query: dict
+    ) -> None:
+        """302 to the provider's address of a past programme; the stream never passes here."""
+        db, engine = self.app.db, self.app.engine
+        if not feed_tokens.match(db, token):
+            raise HTTPError(404, "Not found.")
+        sid = int(source_id)
+        reference = f"xtream://{sid}/{stream_id}"
+        with db.snapshot():
+            src = db.one(
+                "SELECT * FROM sources WHERE id = ? AND kind = 'xtream' AND enabled = 1", (sid,)
+            )
+            key = f"xc:{src['provider_key']}:{stream_id}" if src else ""
+            offered = (
+                src is not None
+                and db.one("SELECT 1 FROM selections WHERE channel_key = ?", (key,)) is not None
+                and any(
+                    on
+                    and row["source_id"] == sid
+                    and row["url"] == reference
+                    and engine.stream_days(row) > 0
+                    for _, row, on in engine.channel_streams(key)
+                )
+            )
+        if not offered:
+            raise HTTPError(404, "Not found.")
+        times = [query.get("start", ""), query.get("end", "")]
+        if not all(_UNIX_SECONDS_RE.fullmatch(t) for t in times):
+            raise HTTPError(400, "Bad start or end.")
+        start, end = map(int, times)
+        # A minute of slack for a player whose clock runs ahead.
+        if not (_YEAR_2000 <= start <= time.time() + 60 and end > start):
+            raise HTTPError(400, "Bad start or end.")
+        location = xtream.archive_url(src, stream_id, ext, start, end)
+        self._base_headers(
+            302,
+            "text/plain; charset=utf-8",
+            0,
+            {"Location": location, "Cache-Control": "no-store"},
+        )
 
     def _playlist_header(self, token: str) -> bytes:
         header = "#EXTM3U"
@@ -696,7 +759,9 @@ class Handler(BaseHTTPRequestHandler):
                 "selected_available": sum(1 for k in selected if k in catalog),
                 "sources": sources,
                 "playlist": {
-                    k: v for k, v in playlist.items() if k not in ("built_at", "channels")
+                    k: v
+                    for k, v in playlist.items()
+                    if k not in ("built_at", "channels", "catchup_off")
                 },
                 "epg": {
                     k: v
@@ -848,6 +913,7 @@ class Handler(BaseHTTPRequestHandler):
                     "directives": json.loads(row["directives"]),
                     "on": on,
                     "url_repeat": url in urls,
+                    "catchup_days": engine.stream_days(row),
                 }
             )
             if on:
@@ -1133,6 +1199,7 @@ class Handler(BaseHTTPRequestHandler):
         mappings = {r["channel_key"]: r["epg_id"] for r in mapping_rows}
         mapping_sources = {r["channel_key"]: r["source_id"] for r in mapping_rows}
         # Both kinds, whatever the guide switch says: a mapping outlives it.
+        catchup = self.app.db.get_kv("catchup", {}) or {}  # as the built playlist has it
         sources = {
             r["id"]: r["name"]
             for r in self.app.db.query(
@@ -1169,6 +1236,7 @@ class Handler(BaseHTTPRequestHandler):
                     "tvg_id": ch.tvg_id if ch else "",
                     "out_id": export_ids[r["channel_key"]] if ch else "",
                     "available": ch is not None,
+                    "catchup": catchup.get(r["channel_key"], 0) if ch else 0,
                     "mapping": mappings.get(r["channel_key"]),
                     "mapping_source": sources.get(mapping_sources.get(r["channel_key"])),
                     "coverage": {**cov, "source": sources.get(cov["source_id"], "?")}

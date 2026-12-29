@@ -4,13 +4,14 @@ here downloads, stores or logs anything."""
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable, Iterator
-from datetime import UTC, tzinfo
-from urllib.parse import quote, quote_plus
+from datetime import UTC, datetime, tzinfo
+from urllib.parse import quote, quote_plus, urlsplit
 from zoneinfo import ZoneInfo
 
-from . import m3u, timezones
+from . import fetch, m3u, timezones
 
 MAX_ACCOUNT_BYTES = 1024 * 1024  # the account answer is under 1 KiB
 MAX_JSON_VALUE = 4 * 1024 * 1024  # one list entry is a few hundred bytes
@@ -53,6 +54,30 @@ def live_url(src, stream_id: str) -> str:
     ext = "m3u8" if "m3u8" in (account.get("allowed_output_formats") or []) else "ts"
     login = f"{_quoted(src['username'])}/{_quoted(src['password'])}"
     return f"{src['url']}/live/{login}/{stream_id}.{ext}"
+
+
+def archive_ext(src) -> str:
+    """The catch-up container: MPEG-TS, unless the account allows HLS and not MPEG-TS."""
+    formats = json.loads(src["account"] or "{}").get("allowed_output_formats") or []
+    return "m3u8" if "m3u8" in formats and "ts" not in formats else "ts"
+
+
+def archive_url(src, stream_id: str, ext: str, start: int, end: int) -> str:
+    """The address of a past programme (`start` and `end` in Unix seconds), all ASCII. The
+    provider takes its own local time to the minute and a length of up to 48 hours."""
+    local = datetime.fromtimestamp(start, time_zone(src)[0]).replace(second=0, microsecond=0)
+    minutes = min(2880, max(1, math.ceil((end - local.timestamp()) / 60)))
+    base = urlsplit(src["url"])
+    host = fetch._idna_host(base.hostname)
+    if ":" in host:
+        host = f"[{host}]"
+    if base.port is not None:
+        host = f"{host}:{base.port}"
+    login = f"{_quoted(src['username'])}/{_quoted(src['password'])}"
+    return (
+        f"{base.scheme}://{host}{fetch._ascii_request_target(base.path)}/timeshift/{login}"
+        f"/{minutes}/{local:%Y-%m-%d:%H-%M}/{stream_id}.{ext}"
+    )
 
 
 def time_zone(src) -> tuple[tzinfo, bool]:

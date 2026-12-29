@@ -47,6 +47,52 @@ class AddressTests(unittest.TestCase):
                 self.assertEqual(xtream.redact(f"at /{echoed}/7", SRC), "at /***/7")
 
 
+class ArchiveAddressTests(unittest.TestCase):
+    SRC = {
+        "url": "http://tv.example:8080/base",
+        "username": "me/x?",
+        "password": "S3cret%2F p w",
+        "account": "{}",
+        "timezone": "Europe/Prague",
+    }
+    LOGIN = "me%2Fx%3F/S3cret%252F%20p%20w"
+
+    @staticmethod
+    def at(*when: int) -> int:
+        return int(datetime(*when, tzinfo=UTC).timestamp())
+
+    def address(self, start: int, end: int, ext: str = "ts", **src) -> str:
+        return xtream.archive_url({**self.SRC, **src}, "7", ext, start, end)
+
+    def test_local_start_in_summer_and_winter(self):
+        base = f"http://tv.example:8080/base/timeshift/{self.LOGIN}"
+        summer = self.at(2026, 7, 1, 18, 0)
+        self.assertEqual(self.address(summer, summer + 3600), f"{base}/60/2026-07-01:20-00/7.ts")
+        winter = self.at(2026, 1, 1, 18, 0)
+        self.assertEqual(self.address(winter, winter + 3600), f"{base}/60/2026-01-01:19-00/7.ts")
+
+    def test_the_length_counts_from_the_floored_minute_and_is_bounded(self):
+        start = self.at(2026, 1, 1, 18, 0, 59)
+        self.assertIn("/2/2026-01-01:19-00/", self.address(start, start + 2))
+        self.assertIn("/1/", self.address(start - 59, start - 58))
+        self.assertIn("/2880/", self.address(start, start + 30 * 86400))
+
+    def test_a_non_ascii_host_and_path_become_ascii(self):
+        start = self.at(2026, 1, 1)
+        for url, prefix in (
+            ("https://télé.example/živě", "https://xn--tl-bjab.example/%C5%BEiv%C4%9B/timeshift/"),
+            ("http://[2001:db8::1]:8080", "http://[2001:db8::1]:8080/timeshift/"),
+        ):
+            location = self.address(start, start + 60, url=url)
+            self.assertTrue(location.startswith(prefix), location)
+            self.assertTrue(location.isascii())
+
+    def test_hls_only_when_mpeg_ts_is_not_allowed(self):
+        for formats, ext in ((["m3u8", "ts"], "ts"), (["m3u8"], "m3u8"), ([], "ts")):
+            account = json.dumps({"allowed_output_formats": formats})
+            self.assertEqual(xtream.archive_ext({"account": account}), ext)
+
+
 class TimeZoneTests(unittest.TestCase):
     """Safe because every start is converted from UTC, which has one local time in any zone."""
 

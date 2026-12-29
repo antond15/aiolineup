@@ -70,6 +70,7 @@ _ADDED: dict[int, dict[str, Any]] = {
 # Derived data a backup never holds and an import clears (the next refresh rebuilds it).
 _DERIVED_KV = (
     "playlist_stats",
+    "catchup",
     "epg_stats",
     "epg_coverage",
     "epg_gaps",

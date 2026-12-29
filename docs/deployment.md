@@ -53,7 +53,9 @@ default 8080.
 
 AIOLineup writes application logs to the container's standard streams. At `LOG_LEVEL=INFO`
 (the default), each final HTTP response records the socket peer IP, method, fixed route label and
-status. The peer may be the proxy. Recognized feed paths use `/feed/***/` and the feed filename.
+status. The peer may be the proxy. Recognized feed paths use `/feed/***/` and the feed filename;
+catch-up requests use `/feed/***/catchup`, without the ids, the query or the address they redirect
+to (which holds the provider login).
 Unknown fields use `-`. Request and worker diagnostics use fixed messages, source IDs when
 available, and the failure's category or error type, even at `DEBUG`. Unexpected, database and
 I/O failures add the file and line in AIOLineup's code, for example `EOFError at engine.py:225 >

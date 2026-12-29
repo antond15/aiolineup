@@ -32,6 +32,10 @@ The README gives the overview. This page lists the exact rules the service follo
 * The optional "Time zone" field is for catch-up: left blank, the zone the provider reports is
   used. If no zone is known and the provider has catch-up channels, its row and Overview say that
   catch-up uses UTC.
+* **Catch-up** plays past programmes of channels for which the provider keeps an archive. It
+  needs `PUBLIC_URL`: the playlist points your player at AIOLineup, which answers with a
+  redirect to the provider's archive address. The video goes from the provider to your player.
+  The provider refuses programmes older than it keeps.
 * A refused login or an empty channel list keeps the channels from the last good refresh.
 * A provider's channel list has no `ETag`, so every refresh downloads it again.
 
@@ -61,6 +65,8 @@ The README gives the overview. This page lists the exact rules the service follo
   Enter, the list re-sorts); a click on the row opens a panel with the number, own name and
   logo, category, streams (order, on/off, a divider after the 8th stream AIOStreams offers)
   and the guide match, plus Remove from Selected channels.
+* Channels with catch-up carry a "Catch-up N days" tag, the filter "Catch-up" lists them, and the
+  panel says the days under each stream that has it. This covers M3U entries with catch-up too.
 * Every selected channel has a number from 1 to 9999 that sets its place in the feed. A newly
   selected channel goes to the end (highest number + 1); selecting everything a filter matches
   adds them in name order. Numbers can have gaps, a number already in use is refused ("Number 1
@@ -98,6 +104,9 @@ The README gives the overview. This page lists the exact rules the service follo
 * An own logo replaces `tvg-logo` on every stream of the channel and is its guide icon; an own
   name is also its guide `display-name`.
 * `tvg-country` and `tvg-language` are added where known.
+* Xtream streams with an archive get `catchup`, `catchup-days` (at most 30) and `catchup-source`
+  when `PUBLIC_URL` is set. Without it, Overview and Selected channels warn how many channels
+  lose catch-up.
 * Optionally, the `#EXTM3U` header gets an `x-tvg-url` pointing at the guide (needs
   `PUBLIC_URL`).
 
@@ -139,7 +148,10 @@ The README gives the overview. This page lists the exact rules the service follo
 
 * `playlist.m3u`, `epg.xml` and `epg.xml.gz` under `/feed/<token>/`.
 * Feeds are static files, written to a temp file and moved into place atomically. Clients
-  never trigger upstream fetches and never see a half-written file.
+  never trigger upstream fetches and never see a half-written file. The playlist file holds no
+  feed token: catch-up addresses get the reader's token when the file is sent.
+* `catchup/<source>/<stream>.ts` (or `.m3u8`) under the same prefix redirects to a past
+  programme at the provider. It accepts only selected channels' streams that are on.
 * Responses carry an `ETag`. `epg.xml` is sent gzipped to clients that accept gzip
   (uncompressed if the gzip file is missing). A feed answers 503 while its file does not exist.
 * **Settings → Feed links** replaces all three links after a confirmation. The old links stop

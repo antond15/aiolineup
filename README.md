@@ -218,7 +218,8 @@ around 40 MiB, and its background worker sleeps between jobs. Small servers hand
 ## Limitations
 
 * One admin user, no user management.
-* Xtream providers bring live TV only: no films, series or catch-up.
+* Xtream providers bring live TV and catch-up only: no films or series. Catch-up needs
+  `PUBLIC_URL`.
 * Browsers that have not signed in within 90 days share one login limit. While someone keeps
   guessing passwords, a new device, a private window or a browser with cleared cookies can be
   refused even with the correct password. Restarting the app clears the count.

@@ -42,11 +42,21 @@ pinned to the checked addresses, ≤5 redirects, size limits during
 download and decompression. Expat loads no external entities or external DTDs and rejects expansion bombs. Strict
 CSP, upstream text via `textContent` only. Secrets from env or `/data` only.
 
+Catch-up addresses in the playlist carry the reader's feed token, so the built file holds a
+placeholder instead (`secrets.token_hex(32)`, new for each build, so no playlist can plant it) and
+its first line says `#EXTM3U <placeholder> <count>`. `web.serve_feed` sends its own first line,
+puts the reader's token in while streaming whole lines in 256 KiB batches, and counts the token in
+`Content-Length` and the `ETag`. `GET /feed/<token>/catchup/<source>/<stream>.<ts|m3u8>` checks
+the token first, then that the provider is enabled and the channel selected with that stream on
+and an archive (else 404), then `start` and `end` in Unix seconds (else 400). It answers 302 with
+`Cache-Control: no-store` to the provider's `timeshift` address, which holds the provider login;
+nothing is fetched or proxied, and the log label is `/feed/***/catchup`.
+
 ## Data model
 
 SQLite tables: `sources`, `streams`, `selections`, `stream_prefs`, `channel_edits`,
 `epg_mappings`, `epg_channels`, `epg_schedule`, `category_overrides`, `meta_languages`,
-`feed_tokens`, `kv`. Schema version in `PRAGMA user_version` (currently 9),
+`feed_tokens`, `kv` (with `catchup`, the archive days per channel of the built playlist). Schema version in `PRAGMA user_version` (currently 9),
 migrated in `db.py` on start; every start queues a rebuild of both feeds from cached data on
 the worker (a missing file is built before the server starts), since a release usually changes the
 output rules. `epg_schedule` holds every guide channel's programmes from scan
@@ -169,6 +179,12 @@ selected channel also queues the guide (15 s debounce).
   (lowercase, whitespace and `_` as one space) gets `display-name` `<name> (<id>)`, so a channel
   without programmes never takes a namesake's through the name fallback. The UI warns when a feed
   passes an AIOStreams limit.
+  Catch-up: with `PUBLIC_URL`, each switched-on Xtream stream with an archive gets
+  `catchup="default"`, `catchup-days` (at most 30) and a `catchup-source` on the app's own route
+  with `{utc}` and `{utcend}`. The extension is `m3u8` only when the account allows HLS and not
+  MPEG-TS, since some players pick the format by it. M3U entries keep their own attributes. The
+  provider's address is `timeshift/<user>/<password>/<minutes>/<YYYY-MM-DD:HH-MM>/<id>.<ext>`, in
+  its own time zone (the autumn hour that repeats is ambiguous there), 1 to 2880 minutes.
   Past programmes: a channel with catch-up keeps the longer of `epg_past_hours` and its archive
   days (`Engine.archive_days`: highest among switched-on streams, at most 30). Those that ended
   before the normal window go to one temp file per day of age (`xmltv._Day`), each with its own

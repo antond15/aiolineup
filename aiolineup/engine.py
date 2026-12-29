@@ -15,6 +15,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -132,6 +133,9 @@ def feed_warnings(playlist: dict, epg: dict) -> list[str]:
             f"The playlist has more streams than AIOStreams' default {AIOSTREAMS_CHANNELS:,} entry"
             " limit, so it may leave some out. Select fewer channels."
         )
+    if off := playlist.get("catchup_off"):
+        channels = "1 channel" if off == 1 else f"{off:,} channels"
+        out.append(f"Catch-up is off for {channels} because PUBLIC_URL is not set.")
     before_guide = len(out)
     if (epg.get("size_bytes") or 0) > AIOSTREAMS_GUIDE_BYTES:
         out.append(
@@ -545,19 +549,24 @@ class Engine:
             prefs = self.stream_prefs([key]).get(key, {})
         return order_streams(rows, prefs)
 
+    def stream_days(self, row) -> int:
+        """How many past days a stream row can play (0 = no catch-up), at most
+        ARCHIVE_MAX_DAYS. A provider's archive counts only with PUBLIC_URL, which its
+        catch-up addresses need."""
+        attrs = json.loads(row["attrs"])
+        if row["kind"] != "xtream":
+            days = m3u.archive_days(attrs)
+        elif self.cfg.public_url:
+            days = m3u.positive_days(attrs.get("_archive_days"))
+        else:
+            days = 0
+        return min(days, ARCHIVE_MAX_DAYS)
+
     def archive_days(self, key: str, prefs: dict[str, tuple[int, bool]] | None = None) -> int:
         """How many past days the guide keeps for a channel: the longest archive among its
         switched-on streams, any of which can play a past programme."""
-        days = 0
-        for _, row, on in self.channel_streams(key, prefs):
-            if not on:
-                continue
-            attrs = json.loads(row["attrs"])
-            if row["kind"] != "xtream":
-                days = max(days, m3u.archive_days(attrs))
-            elif self.cfg.public_url:  # catch-up addresses of a provider need it
-                days = max(days, m3u.positive_days(attrs.get("_archive_days")))
-        return min(days, ARCHIVE_MAX_DAYS)
+        streams = self.channel_streams(key, prefs)
+        return max((self.stream_days(row) for _, row, on in streams if on), default=0)
 
     def set_streams(self, key: str, choices: list[tuple[str, bool]] | None) -> None:
         """Saves a selected channel's stream order and on/off ([(signature, on)], first =
@@ -1197,6 +1206,13 @@ class Engine:
         prefs = self.stream_prefs([ch.key for ch in selected])
         streams = 0
         written: set[str] = set()
+        catchup: dict[str, int] = {}  # channel key -> the longest archive the file offers
+        no_public_url: set[str] = set()  # channels with a provider's archive that needs it
+        public_url = self.cfg.public_url
+        # Stands in the file where the reader's feed token goes (web.serve_feed). Random for
+        # each build, so no playlist can plant it and be sent the token.
+        placeholder = secrets.token_hex(32)
+        placeholders = 0
         tmp = self.playlist_path.with_name("playlist.m3u.tmp")
         with open(tmp, "w", encoding="utf-8", newline="\n") as out, self.db.snapshot():
             # The provider logins, read here only (nothing else that lists streams needs them),
@@ -1207,7 +1223,12 @@ class Engine:
                     "SELECT id, url, username, password, account FROM sources WHERE kind = 'xtream'"
                 )
             }
-            out.write("#EXTM3U\n")  # web.serve_feed sends its own first line instead
+            # web.serve_feed sends its own first line instead of this one. With a provider's
+            # catch-up it names the placeholder and how often it occurs, rewritten at the end.
+            first_line = (
+                f"#EXTM3U {placeholder} {{:010d}}\n" if public_url and logins else "#EXTM3U\n"
+            )
+            out.write(first_line.format(0))
             for ch in selected:
                 for _, row, on in self.channel_streams(ch.key, prefs.get(ch.key, {})):
                     if not on:
@@ -1215,9 +1236,24 @@ class Engine:
                     directives = json.loads(row["directives"])
                     attrs = {k: m3u.xml_safe(v) for k, v in json.loads(row["attrs"]).items()}
                     url = row["url"]
+                    days = self.stream_days(row)
+                    if days:
+                        catchup[ch.key] = max(days, catchup.get(ch.key, 0))
                     if row["kind"] == "xtream":  # a playlist entry may say xtream:// too
-                        attrs.pop("_archive_days", None)
-                        url = xtream.live_url(logins[row["source_id"]], url.rpartition("/")[2])
+                        archive = m3u.positive_days(attrs.pop("_archive_days", None))
+                        src = logins[row["source_id"]]
+                        stream_id = url.rpartition("/")[2]
+                        url = xtream.live_url(src, stream_id)
+                        if days:
+                            attrs["catchup"] = "default"
+                            attrs["catchup-days"] = str(days)
+                            attrs["catchup-source"] = (
+                                f"{public_url}/feed/{placeholder}/catchup/{row['source_id']}/"
+                                f"{stream_id}.{xtream.archive_ext(src)}?start={{utc}}&end={{utcend}}"
+                            )
+                            placeholders += 1
+                        elif archive and not public_url:
+                            no_public_url.add(ch.key)
                     lower = {k.lower() for k, v in attrs.items() if v.strip()}
                     # One id and one title per channel, the same in the guide: AIOStreams merges
                     # streams only when tvg-id and title both match, and falls back to
@@ -1253,6 +1289,8 @@ class Engine:
                     )
                     streams += 1
                     written.add(ch.key)
+            out.seek(0)
+            out.write(first_line.format(placeholders))
         os.replace(tmp, self.playlist_path)
         stats = {
             "built_at": time.time(),
@@ -1260,8 +1298,11 @@ class Engine:
             "channels": len(written),
             "streams": streams,
             "size_bytes": self.playlist_path.stat().st_size,
+            "catchup_off": len(no_public_url - catchup.keys()),
         }
-        self.db.set_kv("playlist_stats", stats)
+        with self.db.conn():
+            self.db.set_kv("playlist_stats", stats)
+            self.db.set_kv("catchup", catchup)
         return stats
 
     def build_epg(self, force_scan: bool = False) -> dict:

@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 import logging
+import re
 import socket
 import ssl
 import threading
@@ -15,15 +16,17 @@ from unittest import mock
 from urllib.parse import quote
 
 from aiolineup import engine as engine_mod
-from aiolineup import web
+from aiolineup import m3u, web
 from aiolineup.web import serve
 from tests.helpers import TempEnv
 
 
 class WebCase(unittest.TestCase):
+    env_extra: dict = {}
+
     @classmethod
     def setUpClass(cls):
-        cls.env = TempEnv(PORT="0", HOST="127.0.0.1")
+        cls.env = TempEnv(PORT="0", HOST="127.0.0.1", **cls.env_extra)
         cls.env.engine.build_playlist()
         cls.env.engine.build_epg()
         cls.env.engine.current_job = (
@@ -1940,6 +1943,249 @@ class PublicUrlConfigTests(unittest.TestCase):
             env = TempEnv(PUBLIC_URL="https://user:secretpass@iptv.example.com")
             env.close()
         self.assertNotIn("secretpass", "".join(logs.output))
+
+
+class CatchupTests(WebCase):
+    env_extra = {"PUBLIC_URL": "https://aio.example"}
+    TOKEN = "feedtoken_0123456789"
+    KEY = "xc:tv.example:8080:7"
+    DECOY = "0123456789abcdef" * 4
+
+    def setUp(self):
+        db = self.env.db
+        with db.conn() as c:
+            for table in ("sources", "selections", "stream_prefs"):
+                c.execute(f"DELETE FROM {table}")
+            c.execute("UPDATE feed_tokens SET token = ? WHERE id = 1", (self.TOKEN,))
+            c.execute("DELETE FROM feed_tokens WHERE id != 1")
+            c.execute(
+                "INSERT INTO sources (id, kind, name, url, created_at, username, password,"
+                " provider_key, account, timezone) VALUES (1, 'xtream', 'P',"
+                " 'http://tv.example:8080', 0, 'me', 'S3cret/pw', 'tv.example:8080',"
+                " '{}', 'Europe/Prague')"
+            )
+            c.execute(
+                "INSERT INTO sources (id, kind, name, url, created_at)"
+                " VALUES (2, 'm3u', 'M', 'https://m.example/a.m3u', 0)"
+            )
+        self.add_stream(1, 0, self.KEY, "xtream://1/7", {"_archive_days": "3"})
+        self.add_stream(1, 1, "xc:tv.example:8080:8", "xtream://1/8", {})
+        # Text that looks like the first line or a placeholder comes from upstream.
+        self.add_stream(
+            2,
+            0,
+            "id:decoy",
+            f"https://m.example/{self.DECOY}.m3u8",
+            {"catchup": "shift", "tvg-logo": f"#EXTM3U {self.DECOY} 0000000009"},
+        )
+        self.build([self.KEY, "xc:tv.example:8080:8", "id:decoy"])
+
+    def tearDown(self):
+        self.env.cfg = self.env.engine.cfg = self.server.app.cfg = self.original_cfg
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.original_cfg = cls.env.cfg
+
+    def add_stream(self, source, pos, key, url, attrs):
+        with self.env.db.conn() as c:
+            c.execute(
+                "INSERT INTO streams (source_id, pos, channel_key, title, url, duration, attrs,"
+                " directives) VALUES (?, ?, ?, ?, ?, '-1', ?, '[]')",
+                (source, pos, key, key, url, json.dumps(attrs)),
+            )
+
+    def build(self, select=()):
+        engine = self.env.engine
+        engine.invalidate_catalog()
+        engine.set_selection(list(select), [])
+        engine.build_playlist()
+
+    def without_public_url(self):
+        cfg = dataclasses.replace(self.original_cfg, public_url="")
+        self.env.engine.cfg = self.server.app.cfg = cfg
+        self.env.engine.build_playlist()
+
+    def built(self) -> str:
+        return self.env.engine.playlist_path.read_text()
+
+    def fetch(self, token=TOKEN, method="GET", headers=None):
+        return self.request(method, f"/feed/{token}/playlist.m3u", headers=headers)
+
+    def catchup(self, path="1/7.ts", query=None, token=TOKEN, method="GET"):
+        if query is None:
+            start = int(time.time()) - 7200
+            query = f"start={start}&end={start + 3600}"
+        return self.request(method, f"/feed/{token}/catchup/{path}?{query}")
+
+    def set_token(self, token):
+        with self.env.db.conn() as c:
+            c.execute("UPDATE feed_tokens SET token = ? WHERE id = 1", (token,))
+
+    def test_the_file_holds_no_token_and_the_reader_gets_their_own(self):
+        text = self.built()
+        first = text.partition("\n")[0]
+        match = re.fullmatch(r"#EXTM3U ([0-9a-f]{64}) 0000000001", first)
+        self.assertTrue(match, first)
+        self.assertNotIn(self.TOKEN, text)
+        self.assertNotIn("S3cret/pw", text.partition("/live/")[0])
+        resp, body = self.fetch()
+        served = body.decode()
+        self.assertEqual(served.partition("\n")[0], "#EXTM3U")
+        self.assertNotIn(match[1], served)
+        self.assertIn(
+            f'catchup-source="https://aio.example/feed/{self.TOKEN}/catchup/1/7.ts'
+            '?start={utc}&end={utcend}"',
+            served,
+        )
+        # Upstream text is as it was built.
+        rest = text.partition("\n")[2].replace(match[1], self.TOKEN)
+        self.assertEqual(served.partition("\n")[2], rest)
+        self.assertEqual(served.count(self.DECOY), 2)
+        entry = next(e for e in m3u.parse(served.splitlines()) if e.attr("catchup-days") == "3")
+        self.assertEqual(entry.attr("catchup"), "default")
+
+    def test_length_and_etag_follow_the_token(self):
+        seen = {}
+        for token in ("a" * 16, "b" * 64, "c" * 90):
+            self.set_token(token)
+            resp, body = self.fetch(token)
+            self.assertEqual(int(resp.headers["Content-Length"]), len(body))
+            self.assertIn(f"/feed/{token}/catchup/1/7.ts".encode(), body)
+            head, empty = self.fetch(token, method="HEAD")
+            self.assertEqual((head.status, empty), (200, b""))
+            self.assertEqual(head.headers["Content-Length"], resp.headers["Content-Length"])
+            self.assertEqual(head.headers["ETag"], resp.headers["ETag"])
+            unchanged, _ = self.fetch(token, headers={"If-None-Match": resp.headers["ETag"]})
+            self.assertEqual(unchanged.status, 304)
+            seen[resp.headers["ETag"]] = token
+        self.assertEqual(len(seen), 3)
+
+    def test_a_large_playlist_is_replaced_across_batches(self):
+        for n in range(20, 3020):
+            key = f"xc:tv.example:8080:{n}"
+            self.add_stream(1, n, key, f"xtream://1/{n}", {"_archive_days": "1"})
+        self.build([f"xc:tv.example:8080:{n}" for n in range(20, 2000)])
+        self.assertGreater(self.env.engine.playlist_path.stat().st_size, 512 * 1024)
+        resp, body = self.fetch()
+        self.assertEqual(int(resp.headers["Content-Length"]), len(body))
+        self.assertEqual(body.count(f"/feed/{self.TOKEN}/catchup/".encode()), 1981)
+
+    def test_two_tokens_get_their_own_addresses(self):
+        other = "second-consumer-token-000"
+        with self.env.db.conn() as c:
+            c.execute("INSERT INTO feed_tokens (token, created_at) VALUES (?, 1)", (other,))
+        for token, foreign in ((self.TOKEN, other), (other, self.TOKEN)):
+            _, body = self.fetch(token)
+            self.assertIn(f"/feed/{token}/catchup/".encode(), body)
+            self.assertNotIn(foreign.encode(), body)
+
+    def test_an_old_plain_first_line_is_served_as_before(self):
+        self.env.engine.playlist_path.write_bytes(b"#EXTM3U\n#EXTINF:-1,A\nhttps://a/1\n")
+        resp, body = self.fetch()
+        self.assertEqual(body, b"#EXTM3U\n#EXTINF:-1,A\nhttps://a/1\n")
+        self.assertEqual(int(resp.headers["Content-Length"]), len(body))
+
+    def test_the_redirect(self):
+        for method in ("GET", "HEAD"):
+            resp, body = self.catchup(method=method, query="start=1782928800&end=1782932400")
+            self.assertEqual((resp.status, body), (302, b""))
+            self.assertEqual(resp.headers["Cache-Control"], "no-store")
+            self.assertEqual(
+                resp.headers["Location"],
+                "http://tv.example:8080/timeshift/me/S3cret%2Fpw/60/2026-07-01:20-00/7.ts",
+            )
+        self.assertEqual(self.catchup("1/7.m3u8")[0].status, 302)
+        now = int(time.time())
+        self.assertEqual(self.catchup(query=f"start={now + 30}&end={now + 999}")[0].status, 302)
+
+    def test_every_refusal_is_a_404(self):
+        bad = ["1/8.ts", "1/9.ts", "2/7.ts", "3/7.ts", "0/7.ts", "1/07.ts", "1/7.mp4", "1/7"]
+        for path in [*bad, "1/" + "9" * 19 + ".ts"]:
+            self.assertEqual(self.catchup(path)[0].status, 404, path)
+        # A wrong token is refused before anything else is looked at.
+        self.assertEqual(self.catchup(token="wrong" * 5)[0].status, 404)
+        self.assertEqual(self.catchup(token="wrong" * 5, query="start=x")[0].status, 404)
+        self.assertEqual(self.catchup(method="POST")[0].status, 404)
+        db = self.env.db
+        for change, undo in (
+            ("UPDATE sources SET enabled = 0", "UPDATE sources SET enabled = 1"),
+            ("DELETE FROM selections", None),
+        ):
+            with db.conn() as c:
+                c.execute(change)
+            self.assertEqual(self.catchup()[0].status, 404, change)
+            if undo:
+                with db.conn() as c:
+                    c.execute(undo)
+                self.assertEqual(self.catchup()[0].status, 302)
+
+    def test_a_switched_off_or_archiveless_stream_is_a_404(self):
+        db = self.env.db
+        signature = m3u.signature_key("xtream://1/7", [])
+        with db.conn() as c:
+            c.execute("INSERT INTO stream_prefs VALUES (?, ?, 0, 0)", (self.KEY, signature))
+        self.assertEqual(self.catchup()[0].status, 404)
+        with db.conn() as c:
+            c.execute("DELETE FROM stream_prefs")
+            c.execute("UPDATE streams SET attrs = '{}' WHERE url = 'xtream://1/7'")
+        self.assertEqual(self.catchup()[0].status, 404)
+
+    def test_bad_times_are_a_400(self):
+        now = int(time.time())
+        for query in (
+            "",
+            "start=&end=",
+            f"start={now - 100}",
+            f"end={now}",
+            f"start={now - 100}&end={now - 100}",
+            f"start={now - 100}&end={now - 200}",
+            f"start=946684799&end={now}",
+            f"start={now + 3600}&end={now + 7200}",
+            f"start={now - 100}&end=1e12",
+            f"start={now - 100}&end={'9' * 12}",
+            f"start=-5&end={now}",
+            f"start=%D9%A1&end={now}",
+            f"start={now - 100}%20&end={now}",
+            "start={utc}&end={utcend}",
+        ):
+            self.assertEqual(self.catchup(query=query)[0].status, 400, query)
+
+    def test_the_log_names_no_ids_times_token_or_address(self):
+        self.log_stream.seek(0)
+        self.log_stream.truncate()
+        self.catchup(query="start=1782928800&end=1782932400")
+        line = self.log_stream.getvalue()
+        self.assertIn("GET /feed/***/catchup 302", line)
+        for secret in (self.TOKEN, "1782928800", "/1/7", "timeshift", "S3cret"):
+            self.assertNotIn(secret, line)
+
+    def test_without_public_url_catch_up_is_off_and_warned_about(self):
+        self.without_public_url()
+        text = self.built()
+        self.assertEqual(text.partition("\n")[0], "#EXTM3U")
+        self.assertNotIn("catchup-source", text)
+        self.assertNotIn("_archive_days", text)
+        self.assertEqual(self.catchup()[0].status, 404)
+        db = self.env.db
+        self.assertEqual(db.get_kv("playlist_stats")["catchup_off"], 1)
+        self.assertEqual(db.get_kv("catchup"), {"id:decoy": 5})
+        _, body = self.request("GET", "/api/overview", cookie=self.login())
+        overview = json.loads(body)
+        self.assertIn(
+            "Catch-up is off for 1 channel because PUBLIC_URL is not set.",
+            overview["feed_warnings"],
+        )
+        self.assertNotIn("catchup_off", overview["playlist"])
+
+    def test_the_api_reports_the_days(self):
+        cookie = self.login()
+        _, body = self.request("GET", "/api/epg", cookie=cookie)
+        days = {r["key"]: r["catchup"] for r in json.loads(body)["channels"]}
+        self.assertEqual(days, {self.KEY: 3, "xc:tv.example:8080:8": 0, "id:decoy": 5})
+        _, body = self.request("GET", f"/api/channel?key={quote(self.KEY)}", cookie=cookie)
+        self.assertEqual([s["catchup_days"] for s in json.loads(body)["feed_streams"]], [3])
 
 
 if __name__ == "__main__":

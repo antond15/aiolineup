@@ -829,6 +829,8 @@ const epgClock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "
 const epgNow = (n) => n ? `${epgClock.format(n.start * 1000)}–${epgClock.format(n.stop * 1000)} ${n.title || ""}`.trim() : null;
 
 // One word per row: which group a selected channel belongs to and how it reads.
+const daysText = (n) => `${n} ${n === 1 ? "day" : "days"}`;
+
 function epgInfo(c, pending) {
   const dg = c.diagnosis;
   if (!c.available) return { group: "gone", kind: "warn", text: "Not in playlist" };
@@ -930,7 +932,7 @@ views.channels = async (main) => {
   function drawList() {
     const g = groups();
     const all = data.channels.slice().sort(byNumber);
-    const opts = [["all", "All", all.length], ["needs", "Needs guide", g.needs.length], ["gone", "Missing", g.gone.length]];
+    const opts = [["all", "All", all.length], ["needs", "Needs guide", g.needs.length], ["gone", "Missing", g.gone.length], ["catchup", "Catch-up", all.filter((c) => c.catchup).length]];
     if (!segWrap.children.length) segWrap.append(...opts.map(([v, label]) => h("button", { "data-v": v, onclick: () => { epgState.filter = v; drawList(); } }, label, " ", h("span", { class: "n" }))));
     opts.forEach(([v, , n], i) => {
       const b = segWrap.children[i], on = epgState.filter === v;
@@ -945,7 +947,8 @@ views.channels = async (main) => {
       const text = fold([c.name, c.out_id, c.tvg_id].join(" "));
       return String(c.number) === q || terms.every((t) => text.includes(t));
     };
-    const list = (epgState.filter === "all" ? all : g[epgState.filter] || []).filter((c) => !q || matches(c));
+    const chosen = epgState.filter === "all" ? all : epgState.filter === "catchup" ? all.filter((c) => c.catchup) : g[epgState.filter] || [];
+    const list = chosen.filter((c) => !q || matches(c));
     fill(rows, list.length ? list.map(lineRow)
       : h("div", { class: "empty" }, !all.length ? ["No channels yet. Pick some on ", h("a", { href: "#/add", text: "Add channels" }), "."] : "No channels here."));
     if (keep) rowFor(keep)?.focus();
@@ -968,9 +971,10 @@ views.channels = async (main) => {
     const logo = m && m.logo ? h("img", { class: "logo", src: m.logo, loading: "lazy", referrerpolicy: "no-referrer", alt: "", onerror: (e) => e.target.remove() }) : h("span", { class: "logo none" });
     // The first category, then +N whose title (and hidden text) lists the rest.
     const cats = m ? m.categories : [], rest = cats.slice(1);
-    const cat = cats.length ? h("span", { class: "lcats" }, h("span", { class: "tag", text: cats[0] }),
+    const cat = cats.length || c.catchup ? h("span", { class: "lcats" }, cats.length ? h("span", { class: "tag", text: cats[0] }) : null,
       rest.length ? h("span", { class: "tag plus", text: `+${rest.length}`, title: rest.join(", "), "aria-hidden": "true" }) : null,
-      rest.length ? h("span", { class: "sr", text: `, also ${rest.join(", ")}` }) : null) : null;
+      rest.length ? h("span", { class: "sr", text: `, also ${rest.join(", ")}` }) : null,
+      c.catchup ? h("span", { class: "tag", text: `Catch-up ${daysText(c.catchup)}` }) : null) : null;
     return h("div", { class: `lineup-row lrow${sel ? " sel" : ""}` },
       num,
       h("button", { class: "lopen", "data-key": c.key, "aria-expanded": String(sel), onclick: () => openPanel(c) },
@@ -1268,6 +1272,7 @@ views.channels = async (main) => {
           h("div", { class: "info" }, h("div", { class: "src", text: s.stream_id ? label : s.source }),
             s.url ? h("div", { class: "chid one", title: s.url, text: s.url }) : null,
             s.directives.length ? h("div", { class: "chid one", title: s.directives.join("  "), text: s.directives.join("  ") }) : null,
+            s.catchup_days ? h("div", { class: "muted small", text: `Catch-up: ${daysText(s.catchup_days)}` }) : null,
             s.url_repeat ? h("div", {}, state("none", "AIOStreams skips this duplicate URL.")) : null),
           h("div", { class: "moves", role: "group", "aria-label": `Order of ${label}` },
             btn("up", null, { class: "icon", "data-sig": s.sig, "data-dir": "up", title: "Move up", "aria-label": `Move ${label} up`, disabled: i === 0, onclick: () => move(i, -1) }),
