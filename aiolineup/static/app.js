@@ -1114,6 +1114,7 @@ views.channels = async (main) => {
     const m = () => meta.get(c.key);
     let live = !!c.available;
     let drawn = ""; // the catalogue data the Overrides section was drawn from
+    let shownDays = c.catchup; // and the archive the Streams section was drawn with
     const shape = () => JSON.stringify(m() ? [m().name, m().logo, m().source_logo, m().categories, m().source_categories, m().category_edited] : null);
     const title = h("h2", { id: "lineup-pn-title", text: det.name || c.name });
     const sec = (id, ...kids) => h("section", { class: "pn-sec", id }, ...kids);
@@ -1318,15 +1319,16 @@ views.channels = async (main) => {
     panelSync = async () => {
       const now = data.channels.find((x) => x.key === c.key);
       if (!now || overridesDirty()) return;
-      const flipped = !!now.available !== live;
-      if (!flipped && shape() === drawn) return;
-      const busy = () => document.activeElement !== aside && (flipped ? aside : edit).contains(document.activeElement);
+      const flipped = !!now.available !== live, archive = now.catchup !== shownDays;
+      if (!flipped && !archive && shape() === drawn) return;
+      const busy = () => document.activeElement !== aside && (flipped ? [aside] : archive ? [edit, streams] : [edit]).some((el) => el.contains(document.activeElement));
       if (busy()) return;
       const again = await api("GET", `/channel?key=${encodeURIComponent(c.key)}`).catch(() => null);
       if (!again || mine !== panelSeq || overridesDirty() || busy()) return;
       Object.assign(det, again);
       title.textContent = det.name || c.name;
-      if (flipped) { live = !live; drawPanel(); } else renderOverrides();
+      shownDays = now.catchup;
+      if (flipped) { live = !live; drawPanel(); } else { if (archive && live) renderStreams(); renderOverrides(); }
     };
     drawPanel();
     aside.setAttribute("aria-labelledby", "lineup-pn-title");

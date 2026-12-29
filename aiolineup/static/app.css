@@ -259,7 +259,7 @@ tr.target { outline: 1px solid var(--accent); outline-offset: -1px; background: 
 .numfield { width: 56px; text-align: center; font-variant-numeric: tabular-nums; align-self: center; margin-left: 14px; padding: 0 4px; }
 .numfield.wide { width: 100px; margin: 0; text-align: left; padding: 0 12px; }
 .lopen .logo { grid-area: logo; } .lopen .who { grid-area: who; } .lopen .lcats { grid-area: tag; } .lopen .state { grid-area: state; } .lopen .go { grid-area: go; }
-.lcats { display: flex; gap: 4px; min-width: 0; }
+.lcats { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .tag.plus { font-variant-numeric: tabular-nums; }
 .lopen { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto minmax(120px, max-content) 18px; grid-template-areas: "logo who tag state go"; align-items: center; gap: 4px 12px; min-height: 52px; padding: 8px 14px 8px 8px; border: 0; border-radius: 0; background: none; text-align: left; white-space: normal; }
 .lopen:hover { background: none; }

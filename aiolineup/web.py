@@ -556,9 +556,15 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(first)
             self.wfile.flush()
             if count:
-                # Whole lines, so no placeholder is split between two batches.
-                while batch := fh.readlines(256 * 1024):
-                    self.wfile.write(b"".join(batch).replace(placeholder, token.encode()))
+                # Fixed blocks, so a long line cannot grow memory. The end of each is held back:
+                # a placeholder split between two blocks is complete in the next round.
+                new, held = token.encode(), b""
+                while block := fh.read(256 * 1024):
+                    data = (held + block).replace(placeholder, new)
+                    cut = max(0, len(data) - len(placeholder) + 1)
+                    self.wfile.write(data[:cut])
+                    held = data[cut:]
+                self.wfile.write(held)
                 return
             try:
                 self.connection.sendfile(fh, start)

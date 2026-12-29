@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import __version__, fetch, m3u, updates, xmltv, xtream
+from . import __version__, feed_tokens, fetch, m3u, updates, xmltv, xtream
 from .config import Config
 from .db import Database
 from .log_safety import failure_reason
@@ -1292,12 +1292,15 @@ class Engine:
             out.seek(0)
             out.write(first_line.format(placeholders))
         os.replace(tmp, self.playlist_path)
+        # As a reader gets it: their token stands where the placeholder does.
+        token = feed_tokens.current(self.db)["token"]
+        size = self.playlist_path.stat().st_size + placeholders * (len(token) - len(placeholder))
         stats = {
             "built_at": time.time(),
             # Channels the file lists: one whose on streams all vanished upstream is not in it.
             "channels": len(written),
             "streams": streams,
-            "size_bytes": self.playlist_path.stat().st_size,
+            "size_bytes": size,
             "catchup_off": len(no_public_url - catchup.keys()),
         }
         with self.db.conn():

@@ -2062,7 +2062,7 @@ class CatchupTests(WebCase):
             seen[resp.headers["ETag"]] = token
         self.assertEqual(len(seen), 3)
 
-    def test_a_large_playlist_is_replaced_across_batches(self):
+    def test_a_large_playlist_is_replaced_across_blocks(self):
         for n in range(20, 3020):
             key = f"xc:tv.example:8080:{n}"
             self.add_stream(1, n, key, f"xtream://1/{n}", {"_archive_days": "1"})
@@ -2071,6 +2071,27 @@ class CatchupTests(WebCase):
         resp, body = self.fetch()
         self.assertEqual(int(resp.headers["Content-Length"]), len(body))
         self.assertEqual(body.count(f"/feed/{self.TOKEN}/catchup/".encode()), 1981)
+
+    def test_a_placeholder_across_a_block_boundary_is_replaced(self):
+        placeholder = b"f" * 64
+        head = b"#EXTM3U " + placeholder + b" 0000000002\n"
+        block = 256 * 1024
+        for offset in (-64, -63, -1, 0):
+            body = b"x" * (block + offset) + placeholder + b"y" * block + placeholder + b"\n"
+            self.env.engine.playlist_path.write_bytes(head + body)
+            resp, served = self.fetch()
+            expected = b"#EXTM3U\n" + body.replace(placeholder, self.TOKEN.encode())
+            self.assertEqual(served, expected, offset)
+            self.assertEqual(int(resp.headers["Content-Length"]), len(served))
+
+    def test_the_playlist_size_counts_the_token(self):
+        self.set_token("c" * 90)
+        self.env.engine.build_playlist()
+        _, body = self.fetch("c" * 90)
+        stats = self.env.db.get_kv("playlist_stats")
+        # The served first line is shorter than the built one.
+        built_first = len("#EXTM3U " + "f" * 64 + " 0000000001\n")
+        self.assertEqual(stats["size_bytes"], len(body) + built_first - len("#EXTM3U\n"))
 
     def test_two_tokens_get_their_own_addresses(self):
         other = "second-consumer-token-000"

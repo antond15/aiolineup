@@ -45,7 +45,8 @@ CSP, upstream text via `textContent` only. Secrets from env or `/data` only.
 Catch-up addresses in the playlist carry the reader's feed token, so the built file holds a
 placeholder instead (`secrets.token_hex(32)`, new for each build, so no playlist can plant it) and
 its first line says `#EXTM3U <placeholder> <count>`. `web.serve_feed` sends its own first line,
-puts the reader's token in while streaming whole lines in 256 KiB batches, and counts the token in
+puts the reader's token in while streaming 256 KiB blocks (the end of each held back, so a split
+placeholder still matches and a long line cannot grow memory), and counts the token in
 `Content-Length` and the `ETag`. `GET /feed/<token>/catchup/<source>/<stream>.<ts|m3u8>` checks
 the token first, then that the provider is enabled and the channel selected with that stream on
 and an archive (else 404), then `start` and `end` in Unix seconds (else 400). It answers 302 with
