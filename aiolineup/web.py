@@ -25,7 +25,7 @@ from itertools import islice
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import __version__, backup, feed_tokens, m3u, rules, updates, xmltv
+from . import __version__, backup, feed_tokens, m3u, rules, timezones, updates, xmltv, xtream
 from .config import Config, _persistent_secret
 from .engine import IS_GUIDE, MAX_NUMBER, Busy, Engine, feed_warnings
 from .log_safety import failure_reason
@@ -77,6 +77,7 @@ _LOG_ROUTES = {
         "channel/streams",
         "channel/edit",
         "sources",
+        "timezones",
         "refresh",
         "epg",
         "epg/search",
@@ -139,11 +140,24 @@ def _wants_gzip(header: str) -> bool:
     return False
 
 
-def _with_expiry(row) -> dict:
-    """A sources row as the API sends it: of the provider's account only the expiry date."""
+def _public_source(row, db) -> dict:
+    """A sources row as the API sends it: of the provider's account only the expiry date and,
+    for the time zone, the known zone it reports and whether to warn that none is known."""
     out = dict(row)
-    account = out.pop("account")
-    out["expires"] = json.loads(account).get("exp_date") if account else None
+    account = json.loads(out.pop("account") or "{}")
+    out["expires"] = account.get("exp_date")
+    if out["kind"] == "xtream":
+        out["reported_timezone"] = timezones.find(account.get("timezone") or "")
+        # Only catch-up needs the zone. The key is the one the provider's refresh writes.
+        out["timezone_warning"] = not xtream.time_zone(row)[1] and bool(
+            db.one(
+                "SELECT EXISTS(SELECT 1 FROM streams WHERE source_id = ?"
+                " AND json_type(attrs, '$._archive_days') IS NOT NULL)",
+                (out["id"],),
+            )[0]
+        )
+    else:
+        del out["timezone"]
     return out
 
 
@@ -595,6 +609,7 @@ class Handler(BaseHTTPRequestHandler):
             ("PUT", "/channel/edit"): self.api_channel_edit,
             ("GET", "/sources"): self.api_sources,
             ("POST", "/sources"): self.api_source_create,
+            ("GET", "/timezones"): lambda: self.send_json(timezones.names()),
             ("POST", "/refresh"): self.api_refresh_all,
             ("GET", "/epg"): self.api_epg,
             ("GET", "/epg/search"): lambda: self.api_epg_search(query),
@@ -662,12 +677,16 @@ class Handler(BaseHTTPRequestHandler):
         catalog = engine.catalog()
         selected = engine.selected_keys()
         sources = [
-            _with_expiry(r)
+            _public_source(r, self.app.db)
             for r in self.app.db.query(
                 "SELECT id, kind, name, enabled, last_success, last_error, last_attempt, use_guide,"
-                " guide_last_success, guide_last_error, account FROM sources ORDER BY kind, priority, id"
+                " guide_last_success, guide_last_error, account, timezone"
+                " FROM sources ORDER BY kind, priority, id"
             )
         ]
+        for source in sources:  # Overview only warns
+            source.pop("timezone", None)
+            source.pop("reported_timezone", None)
         playlist = self.app.db.get_kv("playlist_stats", {}) or {}
         epg = self.app.db.get_kv("epg_stats", {}) or {}
         self.send_json(
@@ -984,7 +1003,7 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT id, kind, name, url, enabled, priority, last_attempt, last_success, last_error,"
             " item_count, size_bytes, username, password IS NOT NULL AS has_password, use_guide,"
             " account, guide_last_attempt, guide_last_success, guide_last_error, guide_item_count,"
-            " guide_size_bytes"
+            " guide_size_bytes, timezone"
             " FROM sources ORDER BY kind, priority, id"
         )
         pending = set(self.app.engine.pending()["refresh"])
@@ -1006,7 +1025,7 @@ class Handler(BaseHTTPRequestHandler):
                 guided[cov["source_id"]] = guided.get(cov["source_id"], 0) + 1
         out = []
         for r in rows:
-            d = _with_expiry(r)
+            d = _public_source(r, self.app.db)
             d["has_password"] = bool(r["has_password"])
             d["use_guide"] = bool(r["use_guide"])
             d["pending"] = r["id"] in pending

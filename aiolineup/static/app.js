@@ -306,6 +306,8 @@ views.overview = async (main) => {
     ].filter(Boolean));
     const accounts = enabled.map((s) => [s, expiry(s)]).filter(([, e]) => e)
       .map(([s, [gone]]) => `${s.name}: the provider account ${gone ? "expired" : "expires"} on ${fmtDay(s.expires)}.`);
+    const zoneless = enabled.filter((s) => s.timezone_warning)
+      .map((s) => `${s.name}: time zone unknown, so catch-up uses UTC and may start at the wrong time. Set it in Sources.`);
     const epg = d.epg || {};
     const refreshBtn = btn("refresh", "Refresh all", { onclick: refreshAll });
     const next = d.next_refresh ? `Next automatic refresh ${fmtAgo(d.next_refresh)}` : "Automatic refresh is off";
@@ -335,6 +337,7 @@ views.overview = async (main) => {
       pageHead("Overview"),
       health,
       ...accounts.map((w) => banner("warn", w)),
+      ...zoneless.map((w) => banner("warn", w)),
       ...(d.feed_warnings || []).map((w) => banner("warn", w)),
       d.metadata && d.metadata.error ? banner("warn", `Language metadata: ${d.metadata.error}`) : null,
       h("div", { class: "stats" },
@@ -629,6 +632,14 @@ views.sources = async (main, targetId) => {
   // kept as the same nodes so typed values survive a rebuild.
   const editing = new Map(); // source id -> its edit row
   let form = null, formOpen = false, last = null, lastJson = "", scrolled = false;
+  // Suggestions for the providers' "Time zone" fields, fetched when the first such form opens.
+  const zoneList = h("datalist", { id: "tz-names" });
+  let zones = null;
+  const loadZones = () => {
+    zones ??= api("GET", "/timezones")
+      .then((names) => fill(zoneList, names.map((value) => h("option", { value }))))
+      .catch(() => { zones = null; }); // the next opening tries again; the field works without
+  };
 
   const draw = () => {
     const d = last;
@@ -645,12 +656,13 @@ views.sources = async (main, targetId) => {
     form ??= addForm();
     for (const id of editing.keys()) if (!d.sources.some((s) => s.id === id)) editing.delete(id);
     fill(main,
-      pageHead("Sources", h("button", { class: "primary", "aria-expanded": String(formOpen), "aria-controls": "add-source", onclick: () => { formOpen = !formOpen; draw(); if (formOpen) form.querySelector("input[name=name]").focus(); } },
+      pageHead("Sources", h("button", { class: "primary", "aria-expanded": String(formOpen), "aria-controls": "add-source", onclick: () => { formOpen = !formOpen; draw(); if (formOpen) { if (form.querySelector("select[name=kind]").value === "xtream") loadZones(); form.querySelector("input[name=name]").focus(); } } },
         icon(formOpen ? "x" : "plus"), h("span", { text: formOpen ? "Close" : "Add source" }))),
       formOpen ? form : null,
       ...section("m3u", "M3U playlists", "Lower numbers put a playlist’s streams first by default."),
       ...section("xmltv", "XMLTV guides", "Use plain or gzipped XMLTV. Each channel uses one guide. Manual matches take priority, followed by the provider’s guide and then other guides in priority order."),
       ...section("xtream", "Xtream providers", "A second login adds backup streams. Status and Items show channels first, then the guide."),
+      zoneList,
     );
     if (targetId && !scrolled) {
       const t = main.querySelector(`[data-source-id="${targetId}"]`);
@@ -704,7 +716,8 @@ views.sources = async (main, targetId) => {
     tr.append(
       h("td", { class: "c-on" }, h("label", { class: "chk" }, en, h("span", { class: "enabled-text", "aria-hidden": "true", text: "Enabled" }))),
       h("td", { class: "c-name" }, h("div", { class: "chname", text: s.name }), h("div", { class: "chid url-cell", title: s.url, text: s.url }), until,
-        provider && /^http:/i.test(s.url) ? state("warn", "HTTP sends credentials unencrypted") : null),
+        provider && /^http:/i.test(s.url) ? state("warn", "HTTP sends credentials unencrypted") : null,
+        s.timezone_warning ? state("warn", "Time zone unknown. Catch-up uses UTC.") : null),
       h("td", { class: "c-prio", "data-label": "Priority", text: s.priority }),
       h("td", { class: "c-status", "data-label": "Status" }, h("span", { class: "src-status" }, status,
         provider ? h("span", { "aria-hidden": "true", text: "/" }) : null, guideStatus)),
@@ -713,7 +726,7 @@ views.sources = async (main, targetId) => {
       h("td", { class: "c-size", "data-label": "Size", text: fmtBytes(s.size_bytes) }),
       h("td", { class: "c-act" }, h("div", { class: "row-actions" },
         btn("refresh", null, { class: "icon", title: "Refresh", "aria-label": `Refresh ${s.name}`, onclick: () => api("POST", `/sources/${s.id}/refresh`).then(() => { toast("Refresh queued"); return render(); }).catch(fail) }),
-        btn("edit", null, { class: "icon", title: "Edit", "aria-label": `Edit ${s.name}`, onclick: () => { const er = editRow(s); editing.set(s.id, er); tr.replaceWith(er); er.querySelector("input").focus(); } }),
+        btn("edit", null, { class: "icon", title: "Edit", "aria-label": `Edit ${s.name}`, onclick: () => { if (provider) loadZones(); const er = editRow(s); editing.set(s.id, er); tr.replaceWith(er); er.querySelector("input").focus(); } }),
         btn("trash", null, { class: "icon danger", title: "Delete", "aria-label": `Delete ${s.name}`, onclick: () => confirm(`Delete “${s.name}”? Channel selections will stay.`) && api("DELETE", `/sources/${s.id}`).then(render).catch(fail) }))),
     );
     return tr;
@@ -721,7 +734,7 @@ views.sources = async (main, targetId) => {
 
   const field = (label, input, hint) => h("label", {}, h("span", { text: label }), input, hint ? h("span", { class: "hint", text: hint }) : null);
 
-  // A provider's login and guide switch. The fields are not `required`: a pasted address can
+  // A provider's login, time zone and guide switch. The fields are not `required`: a pasted address can
   // fill them on the server.
   const loginFields = (url, s) => {
     const warning = banner("warn", "HTTP sends provider credentials unencrypted. Use HTTPS if available.");
@@ -730,13 +743,16 @@ views.sources = async (main, targetId) => {
     checkAddress();
     const username = h("input", { value: s?.username || "", maxlength: 255, autocomplete: "off" });
     const password = h("input", { type: "password", maxlength: 255, autocomplete: "new-password" });
+    const zone = h("input", { value: s?.timezone || "", list: "tz-names", maxlength: 64, autocomplete: "off",
+      placeholder: !s ? "Automatic" : s.reported_timezone ? `Automatic (${s.reported_timezone})` : "Automatic (unknown, uses UTC)" });
     const guide = h("input", { type: "checkbox", checked: s ? !!s.use_guide : true });
     return {
       grid: h("div", { class: "formgrid provider" }, field("Username", username),
         field("Password", password, s ? "Leave blank to keep the current password" : null),
+        field("Time zone", zone, "For catch-up. Leave blank to use what the provider reports."),
         h("label", { class: "chk" }, guide, h("span", { text: "Use the provider's guide" })), warning),
-      values: () => ({ username: username.value, password: password.value, use_guide: guide.checked }),
-      reset: () => { username.value = ""; password.value = ""; guide.checked = true; checkAddress(); },
+      values: () => ({ username: username.value, password: password.value, timezone: zone.value, use_guide: guide.checked }),
+      reset: () => { username.value = ""; password.value = ""; zone.value = ""; guide.checked = true; checkAddress(); },
     };
   };
 
@@ -756,7 +772,7 @@ views.sources = async (main, targetId) => {
   };
 
   const addForm = () => {
-    const kind = h("select", { name: "kind", onchange: () => sync() }, h("option", { value: "m3u", text: "M3U playlist" }), h("option", { value: "xmltv", text: "XMLTV guide" }), h("option", { value: "xtream", text: "Xtream provider" }));
+    const kind = h("select", { name: "kind", onchange: () => { sync(); if (kind.value === "xtream") loadZones(); } }, h("option", { value: "m3u", text: "M3U playlist" }), h("option", { value: "xmltv", text: "XMLTV guide" }), h("option", { value: "xtream", text: "Xtream provider" }));
     const name = h("input", { name: "name", required: true, maxlength: 100 });
     const url = h("input", { name: "url", required: true, type: "url" });
     const prio = h("input", { name: "priority", type: "number", value: 100 });

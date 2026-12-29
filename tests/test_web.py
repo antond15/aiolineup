@@ -1732,6 +1732,112 @@ class XtreamSourceTests(WebCase):
         self.assertEqual(self.call("PUT", f"/api/sources/{out[1]['id']}", body)[0], 400)
 
 
+class XtreamTimeZoneApiTests(WebCase):
+    """The time zone field's API and the "time zone unknown" warning."""
+
+    LOGIN = {"url": "http://tv.example:8080", "username": "me", "password": "S3cret/pw"}
+
+    def setUp(self):
+        self.cookie = self.login()
+        self.addCleanup(self.reset)
+
+    def reset(self):
+        with self.env.db.conn() as c:
+            c.execute("DELETE FROM sources")
+        self.env.engine._pending_refresh.clear()
+
+    def call(self, method, path, body=None):
+        resp, data = self.request(method, path, body, H, self.cookie)
+        return resp.status, json.loads(data)
+
+    def add(self, **fields) -> int:
+        body = {"kind": "xtream", "name": "Provider", **self.LOGIN, **fields}
+        status, out = self.call("POST", "/api/sources", body)
+        self.assertEqual(status, 201, out)
+        self.env.engine._pending_refresh.clear()
+        return out["id"]
+
+    def report(self, sid: int, zone):
+        with self.env.db.conn() as c:
+            account = json.dumps({"timezone": zone})
+            c.execute("UPDATE sources SET account = ? WHERE id = ?", (account, sid))
+
+    def stream(self, sid: int, attrs: dict):
+        with self.env.db.conn() as c:
+            c.execute(
+                "INSERT INTO streams (source_id, pos, channel_key, title, url, duration, attrs,"
+                " directives) VALUES (?, 0, 'id:a', 'A', 'u', '-1', ?, '[]')",
+                (sid, json.dumps(attrs)),
+            )
+
+    def shown(self, sid: int, path="/api/sources") -> dict:
+        return next(s for s in self.call("GET", path)[1]["sources"] if s["id"] == sid)
+
+    def warnings(self, sid: int) -> list[bool]:
+        paths = ("/api/sources", "/api/overview")
+        return [self.shown(sid, p)["timezone_warning"] for p in paths]
+
+    def test_set_clear_left_out_and_unknown(self):
+        sid = self.add(timezone="europe/kiev")
+        self.assertEqual(self.shown(sid)["timezone"], "Europe/Kyiv")
+        self.assertEqual(self.call("PUT", f"/api/sources/{sid}", {"name": "N"})[0], 200)
+        self.assertEqual(self.shown(sid)["timezone"], "Europe/Kyiv")
+        body = {"name": "Other", "timezone": "Mars/Base"}
+        status, out = self.call("PUT", f"/api/sources/{sid}", body)
+        self.assertEqual(status, 400)
+        self.assertIn("time zone", out["error"])
+        shown = self.shown(sid)
+        self.assertEqual((shown["name"], shown["timezone"]), ("N", "Europe/Kyiv"))
+        self.assertEqual(self.call("PUT", f"/api/sources/{sid}", {"timezone": ""})[0], 200)
+        self.assertIsNone(self.shown(sid)["timezone"])
+
+    def test_a_zone_only_edit_queues_no_refresh(self):
+        sid = self.add()
+        for zone in ("Europe/Prague", ""):
+            self.assertEqual(self.call("PUT", f"/api/sources/{sid}", {"timezone": zone})[0], 200)
+            self.assertEqual(self.env.engine.pending()["refresh"], [])
+
+    def test_the_reported_zone_is_sent_as_a_known_name(self):
+        sid = self.add()
+        self.stream(sid, {"_archive_days": "3"})
+        for reported, name in (("asia/calcutta", "Asia/Kolkata"), (None, None), ("CET+1h", None)):
+            self.report(sid, reported)
+            shown = self.shown(sid)
+            self.assertEqual(
+                (shown["timezone"], shown["reported_timezone"], shown["timezone_warning"]),
+                (None, name, name is None),
+            )
+            self.assertNotIn("account", shown)
+
+    def test_warning_needs_catch_up_and_no_usable_zone(self):
+        sid = self.add()
+        self.stream(sid, {"tvg-id": "a"})
+        self.assertEqual(self.warnings(sid), [False, False])
+        with self.env.db.conn() as c:
+            c.execute("UPDATE streams SET attrs = ?", (json.dumps({"_archive_days": "3"}),))
+        self.assertEqual(self.warnings(sid), [True, True])
+        self.call("PUT", f"/api/sources/{sid}", {"timezone": "Europe/Prague"})
+        self.assertEqual(self.warnings(sid), [False, False])
+        overview = self.shown(sid, "/api/overview")
+        for key in ("account", "timezone", "reported_timezone"):
+            self.assertNotIn(key, overview)
+
+    def test_an_m3u_attribute_never_warns(self):
+        body = {"kind": "m3u", "name": "A", "url": "https://p/a"}
+        sid = self.call("POST", "/api/sources", body)[1]["id"]
+        self.stream(sid, {"_archive_days": "3"})
+        for path in ("/api/sources", "/api/overview"):
+            shown = self.shown(sid, path)
+            for key in ("timezone", "reported_timezone", "timezone_warning"):
+                self.assertNotIn(key, shown)
+
+    def test_zone_names_need_the_session(self):
+        self.assertEqual(self.request("GET", "/api/timezones")[0].status, 401)
+        status, names = self.call("GET", "/api/timezones")
+        self.assertEqual(status, 200)
+        self.assertIn("Europe/Prague", names)
+
+
 class XtreamCatalogueApiTests(WebCase):
     """What the API says about a provider's channels and guide, never with its password."""
 

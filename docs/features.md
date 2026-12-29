@@ -29,6 +29,9 @@ The README gives the overview. This page lists the exact rules the service follo
 * The provider's guide can be switched off per source. Its own channels try it first, then the
   other guides by priority; other channels may use it too. A guide picked by hand wins.
 * The expiry date is on the source's row, and Overview warns in the last 7 days and afterwards.
+* The optional "Time zone" field is for catch-up: left blank, the zone the provider reports is
+  used. If no zone is known and the provider has catch-up channels, its row and Overview say that
+  catch-up uses UTC.
 * A refused login or an empty channel list keeps the channels from the last good refresh.
 * A provider's channel list has no `ETag`, so every refresh downloads it again.
 

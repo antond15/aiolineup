@@ -79,7 +79,9 @@ address, login or guide switch makes a refresh that is already running store not
 time zone for the provider, NULL for the one it reports; changing it downloads nothing.
 `xtream.time_zone` gives the zone in use (own, reported, else UTC marked as unknown).
 `timezones.py` matches names ignoring case, and takes older ones (`Europe/Kiev`) from the links in
-`tzdata.zi`, because the image's `tzdata` has no files for them.
+`tzdata.zi`, because the image's `tzdata` has no files for them. The API sends the own zone,
+the known zone the provider reports and `timezone_warning` (no usable zone and a stream with
+`_archive_days`), never the reported text; `GET /api/timezones` lists the names to suggest.
 
 Xtream refresh (`xtream.py` parses, `Engine.refresh_xtream` stores; live TV only): the account
 answer, `get_live_categories` and `get_live_streams`, each downloaded to the playlist's temp file
