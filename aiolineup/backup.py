@@ -19,7 +19,7 @@ from .db import DEFAULT_SETTINGS, Database
 from .engine import MAX_CATEGORIES, Engine
 
 FORMAT = "aiolineup-backup"
-VERSION = 2  # 2 added the xtream columns of sources
+VERSION = 3
 MAX_BYTES = 12 * 1024 * 1024
 
 # Section -> (table, columns, order). The columns are the names in the file.
@@ -38,6 +38,7 @@ _SECTIONS = {
             "password",
             "provider_key",
             "use_guide",
+            "timezone",
         ),
         "id",
     ),
@@ -60,8 +61,12 @@ _SECTIONS = {
     "epg_mappings": ("epg_mappings", ("channel_key", "epg_id", "source_id"), "channel_key"),
 }
 _BOOL_COLUMNS = {"enabled", "use_guide"}
-# The last columns of sources and what they are in a version 1 file, which lacks them.
-_ADDED_IN_2 = {"username": None, "password": None, "provider_key": None, "use_guide": False}
+# The last columns of sources by the format version that added them, with what they are in an
+# older file. Only an xtream source has them.
+_ADDED: dict[int, dict[str, Any]] = {
+    2: {"username": None, "password": None, "provider_key": None, "use_guide": False},
+    3: {"timezone": None},
+}
 # Derived data a backup never holds and an import clears (the next refresh rebuilds it).
 _DERIVED_KV = (
     "playlist_stats",
@@ -218,6 +223,7 @@ _SPECS: dict[str, dict] = {
         "password": _opt(_text(1, 255)),
         "provider_key": _opt(_text(1, 2048)),
         "use_guide": _bool,
+        "timezone": _opt(rules.time_zone),
     },
     "selections": {
         "channel_key": _text(1, _LONG),
@@ -253,8 +259,10 @@ def _check_login(row: dict) -> None:
     """An xtream source needs a clean address, a login and its provider key; the other kinds
     have none of them. Raises ValueError, never naming the values."""
     if row["kind"] != "xtream":
-        if any(row[col] != empty for col, empty in _ADDED_IN_2.items()):
-            raise ValueError("only an xtream source has a login, provider_key or use_guide")
+        if any(row[col] != empty for added in _ADDED.values() for col, empty in added.items()):
+            raise ValueError(
+                "only an xtream source has a login, provider_key, use_guide or timezone"
+            )
         return
     clean = rules.source_fields({**row, "enabled": True}, False)
     for col in ("url", "username"):
@@ -329,7 +337,11 @@ def check(doc: dict) -> Backup:
     except ValueError:
         raise BackupError("exported_at or app_version is not valid text.") from None
 
-    sources = _rows(doc, "sources", _ADDED_IN_2 if version < 2 else None)
+    older: dict[str, Any] = {}
+    for added_in, columns in _ADDED.items():
+        if version < added_in:
+            older |= columns
+    sources = _rows(doc, "sources", older)
     for i, row in enumerate(sources):
         try:
             _check_login(dict(zip(_SPECS["sources"], row, strict=True)))

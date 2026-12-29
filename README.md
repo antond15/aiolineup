@@ -239,7 +239,7 @@ uvx ruff@0.17.6 format . && uvx ruff@0.17.6 check .                         # fo
 
 ```text
 aiolineup/   config, db (SQLite), fetch (hardened HTTP), m3u, xtream, xmltv (streaming),
-              engine (background worker), backup (export/import), rules (input checks
+              engine (background worker), backup (export/import), timezones, rules (input checks
               shared by the API and the backup import), web (server, auth, API, feeds),
               static/ (UI)
 tests/        unittest suites

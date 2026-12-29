@@ -18,7 +18,7 @@ from .log_safety import failure_reason
 
 log = logging.getLogger("aiolineup")
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Shared by SCHEMA and the v6 step, which rebuilds the table under a temporary name.
 _SELECTIONS = """CREATE TABLE IF NOT EXISTS {table} (
@@ -67,7 +67,8 @@ _SOURCES = """CREATE TABLE IF NOT EXISTS {table} (
     guide_item_count INTEGER NOT NULL DEFAULT 0,
     guide_size_bytes INTEGER NOT NULL DEFAULT 0,
     guide_etag TEXT,
-    guide_last_modified TEXT
+    guide_last_modified TEXT,
+    timezone TEXT  -- the admin's own; NULL = what the provider reports in account
 );"""
 
 SCHEMA = (
@@ -256,6 +257,10 @@ class Database:
         if version < 9:
             # feed_tokens is created by SCHEMA; feed_tokens.ensure fills it from the old place.
             pass
+        if version < 10:
+            cols = {r[1] for r in c.execute("PRAGMA table_info(sources)")}
+            if "timezone" not in cols:  # the v8 step has already created it
+                c.execute("ALTER TABLE sources ADD COLUMN timezone TEXT")
 
     def conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)

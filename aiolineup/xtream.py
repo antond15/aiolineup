@@ -6,9 +6,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterator
+from datetime import UTC, tzinfo
 from urllib.parse import quote, quote_plus
+from zoneinfo import ZoneInfo
 
-from . import m3u
+from . import m3u, timezones
 
 MAX_ACCOUNT_BYTES = 1024 * 1024  # the account answer is under 1 KiB
 MAX_JSON_VALUE = 4 * 1024 * 1024  # one list entry is a few hundred bytes
@@ -51,6 +53,14 @@ def live_url(src, stream_id: str) -> str:
     ext = "m3u8" if "m3u8" in (account.get("allowed_output_formats") or []) else "ts"
     login = f"{_quoted(src['username'])}/{_quoted(src['password'])}"
     return f"{src['url']}/live/{login}/{stream_id}.{ext}"
+
+
+def time_zone(src) -> tuple[tzinfo, bool]:
+    """The zone of the provider's local times, and whether it is known: the admin's own, else
+    the reported one, else UTC as a guess."""
+    reported = json.loads(src["account"] or "{}").get("timezone")
+    name = timezones.find(src["timezone"] or reported or "")
+    return (ZoneInfo(name), True) if name else (UTC, False)
 
 
 def redact(text: str, src) -> str:

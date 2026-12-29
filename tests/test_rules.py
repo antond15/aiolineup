@@ -142,11 +142,24 @@ class XtreamFieldsTests(unittest.TestCase):
             {"url": "http://h", "username": "new", "password": "newp"},
         )
 
+    def test_time_zone(self):
+        self.assertEqual(self.edit(timezone="europe/prague"), {"timezone": "Europe/Prague"})
+        for empty in ("", "  ", None):
+            self.assertEqual(self.edit(timezone=empty), {"timezone": None})
+        for bad in ("Europe/Nowhere", "../x", 5, True, "\ud800"):
+            with (
+                self.subTest(ascii(bad)),
+                self.assertRaisesRegex(ValueError, "Time zone|time zone"),
+            ):
+                self.edit(timezone=bad)
+        fields = rules.source_fields({**BASE, "timezone": "UTC"}, False)
+        self.assertEqual(fields["timezone"], "UTC")
+
     def test_other_kinds_take_no_login_and_keep_their_address(self):
         url = "http://h/get.php?username=u&password=p"
         data = {"kind": "m3u", "name": "N", "url": url, "username": "x", "password": "y"}
         self.assertEqual(rules.source_fields(data, False), {"name": "N", "url": url, "kind": "m3u"})
-        self.assertEqual(rules.source_fields({"password": "y"}, True, "m3u"), {})
+        self.assertEqual(rules.source_fields({"password": "y", "timezone": "UTC"}, True, "m3u"), {})
 
 
 if __name__ == "__main__":

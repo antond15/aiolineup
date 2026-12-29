@@ -923,5 +923,90 @@ class V7MigrationTests(unittest.TestCase):
                 db.close()
 
 
+class V9MigrationTests(unittest.TestCase):
+    """v10 adds one column. Safe because ALTER TABLE ADD COLUMN rewrites no row."""
+
+    @staticmethod
+    def v9_file(tmp: str) -> Path:
+        """What v9 left: today's file without the column, with a source of each kind."""
+        path = Path(tmp) / "aiolineup.db"
+        Database(path).close()
+        conn = _raw(path)
+        with conn:
+            conn.execute("ALTER TABLE sources DROP COLUMN timezone")
+            conn.executemany(
+                "INSERT INTO sources (id, kind, name, url, created_at, username, password,"
+                " provider_key, use_guide, account) VALUES (?, ?, ?, ?, 1.5, ?, ?, ?, ?, ?)",
+                [
+                    (3, "m3u", "P", "https://a/a.m3u", None, None, None, 0, None),
+                    (7, "xtream", "X", "http://h", "me", "p w", "h", 1, '{"timezone": "UTC"}'),
+                ],
+            )
+            conn.execute("INSERT INTO streams VALUES (7, 0, 'xc:h:1', 'A', 'x', '-1', '{}', '[]')")
+            conn.execute("INSERT INTO epg_mappings VALUES ('xc:h:1', 'a', 7)")
+            conn.execute("INSERT INTO feed_tokens VALUES (1, 'tok', 2.5)")
+            conn.execute("PRAGMA user_version = 9")
+        conn.close()
+        return path
+
+    @staticmethod
+    def rows(conn) -> dict:
+        tables = ("sources", "streams", "epg_mappings", "feed_tokens")
+        return {t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t}")] for t in tables}
+
+    def test_every_row_survives_and_the_new_column_is_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.v9_file(tmp)
+            raw = _raw(path)
+            before = self.rows(raw)
+            raw.close()
+            for _ in range(2):  # a second start changes nothing
+                db = Database(path)
+                try:
+                    self.assertEqual(db.one("PRAGMA user_version")[0], SCHEMA_VERSION)
+                    after = self.rows(db.conn())
+                    self.assertEqual([r[-1] for r in after["sources"]], [None, None])
+                    after["sources"] = [r[:-1] for r in after["sources"]]
+                    self.assertEqual(after, before)
+                finally:
+                    db.close()
+
+    def test_migrated_file_has_the_shape_of_a_new_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Database(Path(tmp) / "new.db").close()
+            fresh = _raw(Path(tmp) / "new.db")
+            Database(self.v9_file(tmp)).close()
+            migrated = _raw(Path(tmp) / "aiolineup.db")
+            try:
+                self.assertEqual(_shape(migrated), _shape(fresh))
+            finally:
+                fresh.close()
+                migrated.close()
+
+    def test_a_failed_upgrade_leaves_the_v9_file(self):
+        real = Database._migrate
+
+        def failing(c, version):
+            real(c, version)
+            raise _Boom
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.v9_file(tmp)
+            raw = _raw(path)
+            before = self.rows(raw)
+            raw.close()
+            with (
+                mock.patch.object(Database, "_migrate", staticmethod(failing)),
+                self.assertRaises(_Boom),
+            ):
+                Database(path)
+            raw = _raw(path)
+            try:
+                self.assertEqual(raw.execute("PRAGMA user_version").fetchone()[0], 9)
+                self.assertEqual(self.rows(raw), before)
+            finally:
+                raw.close()
+
+
 if __name__ == "__main__":
     unittest.main()

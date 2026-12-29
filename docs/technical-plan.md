@@ -67,7 +67,7 @@ token is refused at once. No feed file holds a token: `serve_feed` replaces the 
 with one that carries the requester's own token in `x-tvg-url`. Separate accounts would each have
 their own database, and so their own rows.
 
-Xtream sources (schema 8). `sources.url` is the
+Xtream sources (schema 8; `timezone` since schema 10). `sources.url` is the
 provider's base address without the login; `username` and `password` are columns of their own, and
 the API returns the name and `has_password`, never the password. A pasted `player_api.php`,
 `get.php` or `xmltv.php` address is cut to its base and its login moved to those columns; any other
@@ -75,7 +75,11 @@ query, and a channel address (`/live/U/P/...`), is refused. `provider_key` (host
 added and kept on edits, so a new login or address keeps the admin's channels. An edit of the
 address, login or guide switch makes a refresh that is already running store nothing
 (`Engine._origin`) and queues a new one. The provider's guide has status columns of its own
-(`guide_*`), and switching it off deletes its cached files and rows.
+(`guide_*`), and switching it off deletes its cached files and rows. `timezone` is the admin's own
+time zone for the provider, NULL for the one it reports; changing it downloads nothing.
+`xtream.time_zone` gives the zone in use (own, reported, else UTC marked as unknown).
+`timezones.py` matches names ignoring case, and takes older ones (`Europe/Kiev`) from the links in
+`tzdata.zi`, because the image's `tzdata` has no files for them.
 
 Xtream refresh (`xtream.py` parses, `Engine.refresh_xtream` stores; live TV only): the account
 answer, `get_live_categories` and `get_live_streams`, each downloaded to the playlist's temp file
@@ -184,8 +188,8 @@ Sources, Settings), no build step. Details live in `DESIGN.md`.
 
 Manual only. Settings → Backup exports the admin's own data (sources with their ids, selections
 with `added_at` and `number`, own categories, names and logos, stream prefs, guide mappings,
-settings) as JSON with its own format version (`aiolineup-backup`, version 2, which added the
-Xtream columns of `sources`; version 1 still imports; a newer version, another format or an
+settings) as JSON with its own format version (`aiolineup-backup`, version 3; 2 added the
+Xtream columns of `sources`, 3 their `timezone`; versions 1 and 2 still import; a newer version, another format or an
 unknown key is refused). Not a SQLite copy, and never the cache, stats, feed token, admin
 password or session secret. Source URLs and Xtream logins, passwords included, are exported
 exactly.

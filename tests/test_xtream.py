@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from datetime import UTC, datetime
 
 from aiolineup import m3u, xtream
 
@@ -44,6 +45,30 @@ class AddressTests(unittest.TestCase):
         for echoed in ("S3cret%2fp%20w%3f%26", "S3cret/p%20w%3F%26", "S3cret%2Fp+w%3F%26"):
             with self.subTest(echoed):
                 self.assertEqual(xtream.redact(f"at /{echoed}/7", SRC), "at /***/7")
+
+
+class TimeZoneTests(unittest.TestCase):
+    """Safe because every start is converted from UTC, which has one local time in any zone."""
+
+    def zone(self, own, account) -> tuple[str, bool]:
+        zone, known = xtream.time_zone({"timezone": own, "account": account})
+        return str(zone), known
+
+    def test_the_admins_own_wins_then_the_reported_one_then_utc(self):
+        reported = json.dumps({"timezone": "Europe/London"})
+        self.assertEqual(self.zone("Europe/Prague", reported), ("Europe/Prague", True))
+        self.assertEqual(self.zone(None, reported), ("Europe/London", True))
+        self.assertEqual(self.zone(None, '{"timezone": "Asia/Calcutta"}')[1], True)
+        for account in (None, "{}", '{"timezone": null}', '{"timezone": "GMT+2"}'):
+            with self.subTest(account):
+                self.assertEqual(self.zone(None, account), ("UTC", False))
+                self.assertEqual(self.zone("Europe/Prague", account), ("Europe/Prague", True))
+
+    def test_daylight_saving(self):
+        zone, _ = xtream.time_zone({"timezone": "Europe/Prague", "account": None})
+        for utc, local in (((1, 1, 19), 20), ((7, 1, 18), 20), ((10, 25, 0), 2), ((10, 25, 1), 2)):
+            with self.subTest(utc):
+                self.assertEqual(datetime(2026, *utc, tzinfo=UTC).astimezone(zone).hour, local)
 
 
 class AccountTests(unittest.TestCase):

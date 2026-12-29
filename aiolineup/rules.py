@@ -7,7 +7,7 @@ import re
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
-from . import fetch
+from . import fetch, timezones
 from .db import DEFAULT_SETTINGS
 from .engine import MAX_CATEGORIES
 
@@ -106,9 +106,19 @@ def _login_text(value: Any, what: str) -> str:
     return text
 
 
+def time_zone(value: Any) -> str | None:
+    """The admin's own time zone for a provider; empty or null = what the provider reports."""
+    if value is None or not _require_text(value, "Time zone").strip():
+        return None
+    name = timezones.find(value)
+    if name is None:
+        raise ValueError("This time zone is not known. Enter one such as Europe/Prague.")
+    return name
+
+
 def _xtream_fields(data: dict, partial: bool, url: str | None) -> dict:
-    """The login, guide switch and base address of an xtream source. A login in a pasted
-    address wins over the fields (an edit form still holds the old one)."""
+    """The login, guide switch, time zone and base address of an xtream source. A login in a
+    pasted address wins over the fields (an edit form still holds the old one)."""
     fields: dict[str, Any] = {}
     login = {k: data[k] for k in ("username", "password") if data.get(k) not in (None, "")}
     if url is not None:
@@ -127,13 +137,15 @@ def _xtream_fields(data: dict, partial: bool, url: str | None) -> dict:
         if type(use_guide) is not bool:
             raise ValueError("Use guide must be true or false.")
         fields["use_guide"] = 1 if use_guide else 0
+    if "timezone" in data:
+        fields["timezone"] = time_zone(data["timezone"])
     return fields
 
 
 def source_fields(data: dict, partial: bool, kind: str | None = None) -> dict:
     """The columns of a source from the fields the API takes: name, url, kind, enabled,
-    priority and, for an xtream source, the login and the guide switch. With `partial` a field
-    left out is left out of the result, and `kind` is the kind of the source being edited."""
+    priority and, for an xtream source, the login, guide switch and time zone. With `partial` a
+    field left out is left out of the result, and `kind` is the kind of the source being edited."""
     fields: dict[str, Any] = {}
     if "name" in data or not partial:
         raw_name = data.get("name")

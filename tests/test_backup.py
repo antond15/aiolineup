@@ -173,7 +173,7 @@ class ExportTests(BackupCase):
         )
         doc = json.loads(data)
         self.assertEqual(doc["format"], "aiolineup-backup")
-        self.assertEqual(doc["version"], 2)
+        self.assertEqual(doc["version"], 3)
         self.assertEqual(doc["app_version"], __version__)
         self.assertRegex(doc["exported_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         self.assertEqual(
@@ -320,7 +320,7 @@ class RefusalTests(BackupCase):
         return json.dumps(doc).encode()
 
     def test_newer_version(self):
-        self.refused(self.mutated(lambda d: d.update(version=3)), 400, "made by a newer AIOLineup")
+        self.refused(self.mutated(lambda d: d.update(version=4)), 400, "made by a newer AIOLineup")
 
     def test_other_format_version_and_unknown_keys(self):
         self.refused(self.mutated(lambda d: d.update(format="other")), 400, "not an AIOLineup")
@@ -506,6 +506,7 @@ XTREAM = {
     "password": "p@ss/wörd ",
     "provider_key": "old.example",  # kept from before the address was edited
     "use_guide": False,
+    "timezone": "Europe/Prague",
 }
 
 
@@ -535,6 +536,7 @@ class XtreamTests(BackupCase):
             "provider_key": [None, "", "Old.example", "h/", "h?x=1", "h/get.php", "a b", "u:p@h"],
             "url": ["http://h/", "http://H", "http://h/get.php?username=a&password=SECRET"],
             "use_guide": [None, 1],
+            "timezone": ["Europe/Nowhere", 5],
         }
         for field, values in cases.items():
             for value in values:
@@ -551,6 +553,7 @@ class XtreamTests(BackupCase):
             ("password", "x"),
             ("provider_key", "h"),
             ("use_guide", True),
+            ("timezone", "UTC"),
         ):
             doc = json.loads(self.export())
             doc["sources"][0][field] = value
@@ -563,7 +566,7 @@ class Version1Tests(BackupCase):
         doc = json.loads(self.export())
         doc["version"] = 1
         for row in doc["sources"]:
-            for field in ("username", "password", "provider_key", "use_guide"):
+            for field in ("username", "password", "provider_key", "use_guide", "timezone"):
                 del row[field]
         return doc
 
@@ -578,9 +581,9 @@ class Version1Tests(BackupCase):
         self.assertEqual(resp.status, 200, body)
         self.assertEqual(user_data(self.env), before)
         for row in self.env.db.query(
-            "SELECT username, password, provider_key, use_guide FROM sources"
+            "SELECT username, password, provider_key, use_guide, timezone FROM sources"
         ):
-            self.assertEqual(tuple(row), (None, None, None, 0))
+            self.assertEqual(tuple(row), (None, None, None, 0, None))
 
     def test_versions_do_not_mix(self):
         doc = self.version_1()
@@ -594,6 +597,32 @@ class Version1Tests(BackupCase):
         doc = self.version_1()
         doc["sources"][0]["kind"] = "xtream"
         self.refused(json.dumps(doc).encode(), 400, "sources[0]")
+
+
+class Version2Tests(BackupCase):
+    def version_2(self) -> dict:
+        doc = json.loads(self.export())
+        doc["version"] = 2
+        doc["sources"].append(dict(XTREAM))
+        for row in doc["sources"]:
+            del row["timezone"]
+        return doc
+
+    def test_a_version_2_file_still_imports_with_its_logins(self):
+        doc = self.version_2()
+        resp, body = self.import_(json.dumps(doc).encode())
+        self.assertEqual(resp.status, 200, body)
+        again = json.loads(self.export())["sources"]
+        self.assertEqual({row.pop("timezone") for row in again}, {None})
+        self.assertEqual(again, doc["sources"])
+
+    def test_versions_do_not_mix(self):
+        doc = self.version_2()
+        doc["sources"][-1]["timezone"] = "UTC"
+        self.refused(json.dumps(doc).encode(), 400, "unknown field timezone")
+        doc = self.version_2()
+        doc["version"] = 3
+        self.refused(json.dumps(doc).encode(), 400, "missing field timezone")
 
 
 class WorkerLockTests(unittest.TestCase):
