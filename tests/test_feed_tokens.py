@@ -42,22 +42,24 @@ class TokenStoreTests(unittest.TestCase):
 
     def replace(self) -> str:
         row = feed_tokens.current(self.env.db)
-        self.assertTrue(
-            feed_tokens.replace(self.env.db, self.env.cfg, row["id"], row["created_at"])
-        )
-        return self.token()
+        new = feed_tokens.replace(self.env.db, self.env.cfg, row["id"], row["created_at"])
+        self.assertEqual(new, self.token())
+        return new
 
     def test_the_first_token_comes_from_the_variable_then_the_file_then_is_generated(self):
         self.file.write_text("token_from_the_file_1\n")
         self.forget()
         self.assertEqual(self.start("token_from_the_env_1"), "token_from_the_env_1")
+        self.assertFalse(self.file.exists())  # not the token in use
+        self.file.write_text("token_from_the_file_1\n")
         self.forget()
         self.assertEqual(self.start(), "token_from_the_file_1")
         self.assertTrue(self.file.exists())  # an older version would still find it
-        for content in ("", None):
+        self.file.write_text("")
+        for _ in ("empty file", "no file"):  # the first start deletes the empty one
             self.forget()
-            self.file.write_text("") if content == "" else self.file.unlink()
             self.assertRegex(self.start(), r"^[0-9a-f]{64}$")
+            self.assertFalse(self.file.exists())
 
     def test_a_replaced_token_never_comes_back_at_a_start(self):
         self.file.write_text(ENV_TOKEN)
@@ -67,6 +69,7 @@ class TokenStoreTests(unittest.TestCase):
         self.assertEqual(self.start(ENV_TOKEN), new)
         self.file.write_text(ENV_TOKEN)
         self.assertEqual(self.start(), new)
+        self.assertFalse(self.file.exists())  # as after a crash before the file was deleted
         self.assertIsNone(feed_tokens.match(self.env.db, ENV_TOKEN))
         self.assertIsNotNone(feed_tokens.match(self.env.db, new))
 
@@ -74,7 +77,7 @@ class TokenStoreTests(unittest.TestCase):
         self.file.mkdir()  # unlink fails
         with self.assertLogs("aiolineup", "WARNING") as logs:
             new = self.replace()
-        self.assertEqual(self.start(), new)
+            self.assertEqual(self.start(), new)
         self.assertNotIn(new, "".join(logs.output))
 
     def test_an_invalid_variable_stops_only_a_start_that_needs_it(self):
@@ -113,11 +116,10 @@ class TokenStoreTests(unittest.TestCase):
             ([], {}),
         ):
             with self.subTest(pair):
-                self.assertFalse(feed_tokens.replace(self.env.db, self.env.cfg, *pair))
+                self.assertIsNone(feed_tokens.replace(self.env.db, self.env.cfg, *pair))
         self.assertEqual(self.token(), ENV_TOKEN)
-        self.assertTrue(feed_tokens.replace(self.env.db, self.env.cfg, *good))
-        new = self.token()
-        self.assertFalse(feed_tokens.replace(self.env.db, self.env.cfg, *good))
+        new = feed_tokens.replace(self.env.db, self.env.cfg, *good)
+        self.assertIsNone(feed_tokens.replace(self.env.db, self.env.cfg, *good))
         self.assertEqual(self.token(), new)
 
     def test_simultaneous_replacements_succeed_once(self):
@@ -132,7 +134,7 @@ class TokenStoreTests(unittest.TestCase):
                 self.env.db.close()
 
         with ThreadPoolExecutor(4) as pool:
-            self.assertEqual(sorted(pool.map(attempt, range(4))), [False] * 3 + [True])
+            self.assertEqual(list(pool.map(attempt, range(4))).count(None), 3)
 
     def test_simultaneous_first_starts_agree_on_one_token(self):
         self.forget()
@@ -260,6 +262,7 @@ class FeedTokenApiTests(WebCase):
             first = f'#EXTM3U x-tvg-url="{BASE}/feed/{token}/epg.xml"\n'.encode()
             resp, data = self.feed(token)
             self.assertEqual(data, first + body)
+            self.assertEqual(resp.getheader("Cache-Control"), "private, no-cache")
             tags.add(resp.getheader("ETag"))
             head, _ = self.feed(token, method="HEAD")
             self.assertEqual(head.getheader("Content-Length"), str(len(first + body)))

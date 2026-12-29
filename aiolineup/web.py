@@ -230,8 +230,9 @@ class App:
         time.sleep(0.5)
         return False
 
-    def feed_urls(self, base: str) -> dict:
-        prefix = f"{base}/feed/{feed_tokens.current(self.db)['token']}"
+    @staticmethod
+    def feed_urls(base: str, token: str) -> dict:
+        prefix = f"{base}/feed/{token}"
         return {
             "playlist": f"{prefix}/playlist.m3u",
             "epg": f"{prefix}/epg.xml",
@@ -479,7 +480,8 @@ class Handler(BaseHTTPRequestHandler):
         if not feed_tokens.match(self.app.db, token):
             raise HTTPError(404, "Not found.")
         engine = self.app.engine
-        extra = {"Cache-Control": "no-cache"}
+        # Private: a proxy that kept a copy could serve it after the token was replaced.
+        extra = {"Cache-Control": "private, no-cache"}
         gzipped = False
         if name == "playlist.m3u":
             path, ctype = engine.playlist_path, "audio/x-mpegurl; charset=utf-8"
@@ -683,7 +685,9 @@ class Handler(BaseHTTPRequestHandler):
                     if k not in ("channels", "duplicates", "outside_window")
                 },
                 "feed_warnings": feed_warnings(playlist, epg),
-                "feeds": self.app.feed_urls(self.base_url()),
+                "feeds": self.app.feed_urls(
+                    self.base_url(), feed_tokens.current(self.app.db)["token"]
+                ),
                 "job": engine.current_job,
                 "metadata": {"error": (self.app.db.get_kv("metadata_state") or {}).get("error")},
                 "next_refresh": engine._next_scheduled(),
@@ -1300,9 +1304,10 @@ class Handler(BaseHTTPRequestHandler):
         """Replace the feed token named by the id and created_at that GET /settings gave."""
         data = self.read_json()
         app = self.app
-        if not feed_tokens.replace(app.db, app.cfg, data.get("id"), data.get("created_at")):
+        token = feed_tokens.replace(app.db, app.cfg, data.get("id"), data.get("created_at"))
+        if token is None:
             raise HTTPError(409, "The feed links were already replaced. Reload the page.")
-        self.send_json({"feeds": app.feed_urls(self.base_url())})
+        self.send_json({"feeds": app.feed_urls(self.base_url(), token)})
 
     # ---------------- backup
 

@@ -59,6 +59,18 @@ def ensure(db: Database, cfg: Config) -> None:
                 "INSERT INTO feed_tokens (token, created_at) VALUES (?, ?)",
                 (_initial(cfg), time.time()),
             )
+    _drop_replaced_file(db, cfg)
+
+
+def _drop_replaced_file(db: Database, cfg: Config) -> None:
+    """Delete the old file once its token is replaced, or a lost database would bring that token
+    back. Until then an older version still finds it. Also run at a start, after a crash."""
+    try:
+        path = _file(cfg)
+        if path.exists() and not match(db, path.read_text().strip()):
+            path.unlink()
+    except (OSError, UnicodeError) as exc:
+        log.warning("could not remove the old feed_token file: %s", failure_reason(exc))
 
 
 def current(db: Database) -> sqlite3.Row:
@@ -78,24 +90,22 @@ def match(db: Database, given: str) -> sqlite3.Row | None:
     return found
 
 
-def replace(db: Database, cfg: Config, token_id: object, created_at: object) -> bool:
-    """Replace the token the caller saw; the old one is refused from the commit on. False when
-    it was already replaced, so a repeated request cannot kill links just handed out."""
+def replace(db: Database, cfg: Config, token_id: object, created_at: object) -> str | None:
+    """Replace the token the caller saw and return the new one; the old one is refused from the
+    commit on. None when it was already replaced, so a repeated request cannot kill links just
+    handed out."""
+    token = secrets.token_hex(32)
     with _durable(db) as c:
         # Compared here, not in SQL: the values come from a request and may not fit SQLite.
         rows = c.execute("SELECT id, created_at FROM feed_tokens").fetchall()
         if not any((r["id"], r["created_at"]) == (token_id, created_at) for r in rows):
-            return False
+            return None
         # Always later than the old time, even after a clock change: it tells the tokens apart.
         now = max(time.time(), math.nextafter(created_at, math.inf))
         c.execute(
             "UPDATE feed_tokens SET token = ?, created_at = ? WHERE id = ?",
-            (secrets.token_hex(32), now, token_id),
+            (token, now, token_id),
         )
-    try:
-        # It may hold the replaced token, which a lost database would otherwise bring back.
-        _file(cfg).unlink(missing_ok=True)
-    except OSError as exc:
-        log.warning("could not remove the old feed_token file: %s", failure_reason(exc))
+    _drop_replaced_file(db, cfg)
     log.info("feed token replaced")
-    return True
+    return token

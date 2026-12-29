@@ -40,7 +40,8 @@ table, which four tables reference, so the upgrade runs with foreign keys off (s
 its transaction opens) and checks the references before it commits. Schema 9 moves the feed token
 into the database: the first start copies it from `FEED_TOKEN`, else from `/data/feed_token`, so the
 feed URLs stay the same. After that neither is read. An older image on a v9 file still uses them,
-so a rollback brings a replaced token back.
+so a rollback brings a replaced token back. When updating from an older version, replace the feed
+links only after the old container has stopped, because it accepts the old token until then.
 
 ## Healthchecks
 
