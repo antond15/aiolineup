@@ -168,11 +168,12 @@ def _old_file(tmp: str, version: int) -> Path:
 
 
 def _snapshot(conn, skip: tuple[str, ...]) -> dict[str, list[str]]:
-    """Every row of every table not in `skip`, order-independent (sources: its v7 columns)."""
+    """Every row of every table not in `skip`, order-independent (sources: its v7 columns).
+    feed_tokens (v9) is left out: SCHEMA adds it, empty, even when the upgrade then fails."""
     names = [
         r[0]
         for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-        if r[0] not in skip and not r[0].startswith("sqlite_")
+        if r[0] not in (*skip, "feed_tokens") and not r[0].startswith("sqlite_")
     ]
     cols = {"sources": V7_SOURCE_COLUMNS}
     return {
@@ -690,7 +691,12 @@ class V7MigrationTests(unittest.TestCase):
 
     @staticmethod
     def schema(conn) -> list:
-        return [tuple(r) for r in conn.execute("SELECT * FROM sqlite_master ORDER BY type, name")]
+        return [
+            tuple(r)[:3] + tuple(r)[4:]  # without the root page, which a new table may move
+            for r in conn.execute(
+                "SELECT * FROM sqlite_master WHERE tbl_name != 'feed_tokens' ORDER BY type, name"
+            )
+        ]
 
     def before(self, path: Path) -> tuple[dict, list]:
         raw = _raw(path)
@@ -707,7 +713,7 @@ class V7MigrationTests(unittest.TestCase):
             self.assertEqual({t: len(before[t]) for t in SOURCE_CHILDREN}, SOURCE_CHILDREN)
             db = Database(path)
             try:
-                self.assertEqual(db.one("PRAGMA user_version")[0], 8)
+                self.assertEqual(db.one("PRAGMA user_version")[0], SCHEMA_VERSION)
                 self.assertEqual(_snapshot(db.conn(), skip=()), before)
                 self.assertEqual(db.one("PRAGMA integrity_check")[0], "ok")
                 self.assertEqual(db.query("PRAGMA foreign_key_check"), [])

@@ -8,7 +8,7 @@ import signal
 import sys
 import threading
 
-from . import __version__, config
+from . import __version__, config, feed_tokens
 from .db import Database
 from .engine import Engine
 from .web import serve
@@ -22,6 +22,7 @@ def main() -> None:
     )
     cfg = config.load()
     db = Database(cfg.db_path)
+    feed_tokens.ensure(db, cfg)
     engine = Engine(cfg, db)
     engine.start()
     server = serve(cfg, engine)

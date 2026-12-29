@@ -25,7 +25,7 @@ from itertools import islice
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import __version__, backup, m3u, rules, updates, xmltv
+from . import __version__, backup, feed_tokens, m3u, rules, updates, xmltv
 from .config import Config, _persistent_secret
 from .engine import IS_GUIDE, MAX_NUMBER, Busy, Engine, feed_warnings
 from .log_safety import failure_reason
@@ -83,6 +83,7 @@ _LOG_ROUTES = {
         "epg/mapping",
         "epg/rebuild",
         "settings",
+        "feed-token",
         "backup",
         "backup/import",
     )
@@ -230,7 +231,7 @@ class App:
         return False
 
     def feed_urls(self, base: str) -> dict:
-        prefix = f"{base}/feed/{self.cfg.feed_token}"
+        prefix = f"{base}/feed/{feed_tokens.current(self.db)['token']}"
         return {
             "playlist": f"{prefix}/playlist.m3u",
             "epg": f"{prefix}/epg.xml",
@@ -475,7 +476,7 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ feeds
 
     def serve_feed(self, token: str, name: str):
-        if not hmac.compare_digest(token.encode(), self.app.cfg.feed_token.encode()):
+        if not feed_tokens.match(self.app.db, token):
             raise HTTPError(404, "Not found.")
         engine = self.app.engine
         extra = {"Cache-Control": "no-cache"}
@@ -502,22 +503,39 @@ class Handler(BaseHTTPRequestHandler):
                 raise HTTPError(503, "Feed not generated yet.") from None
         with fh:
             st = os.fstat(fh.fileno())
-            etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+            size, tag = st.st_size, f"{st.st_mtime_ns:x}-{st.st_size:x}"
+            first, start = b"", 0
+            if name == "playlist.m3u":
+                # The first line can hold the reader's own token, so it is written per request
+                # and the file holds none: a replaced token never lives on in it.
+                first = self._playlist_header(token)
+                start = len(fh.readline())
+                size += len(first) - start
+                tag += f"-{hashlib.sha256(first).hexdigest()[:16]}"
+            etag = f'"{tag}"'
             extra["ETag"] = etag
             extra["Last-Modified"] = self.date_time_string(int(st.st_mtime))
             if self.headers.get("If-None-Match") == etag:
                 self._base_headers(304, ctype, None, extra)
                 return
-            self._base_headers(200, ctype, st.st_size, extra)
+            self._base_headers(200, ctype, size, extra)
             if self.command == "HEAD":
                 return
+            self.wfile.write(first)
             self.wfile.flush()
             try:
-                self.connection.sendfile(fh)
+                self.connection.sendfile(fh, start)
             except (AttributeError, OSError):
                 # socket.sendfile leaves the file at the offset it sent up to.
                 while chunk := fh.read(256 * 1024):
                     self.wfile.write(chunk)
+
+    def _playlist_header(self, token: str) -> bytes:
+        header = "#EXTM3U"
+        base = self.app.cfg.public_url
+        if base and self.app.db.settings()["playlist_epg_header"]:
+            header += f' x-tvg-url="{base}/feed/{token}/epg.xml"'
+        return f"{header}\n".encode()
 
     # ------------------------------------------------------------ static
 
@@ -582,6 +600,7 @@ class Handler(BaseHTTPRequestHandler):
             ("POST", "/epg/rebuild"): self.api_epg_rebuild,
             ("GET", "/settings"): self.api_settings,
             ("PUT", "/settings"): self.api_settings_update,
+            ("POST", "/feed-token"): self.api_feed_token,
             ("GET", "/backup"): self.api_backup,
             ("POST", "/backup/import"): lambda: self.api_backup_import(query),
         }
@@ -1220,9 +1239,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_settings(self):
         cfg = self.app.cfg
+        token = feed_tokens.current(self.app.db)
         self.send_json(
             {
                 "settings": self.app.db.settings(),
+                "feed_token": {"id": token["id"], "created_at": token["created_at"]},
                 "job": self.app.engine.current_job,
                 "about": self._about(),
                 "env": {
@@ -1261,8 +1282,6 @@ class Handler(BaseHTTPRequestHandler):
                     disable_languages = True
                 else:
                     fetch_languages = True
-        if new["playlist_epg_header"] != current["playlist_epg_header"]:
-            engine.request_playlist()
         if (new["epg_days"], new["epg_past_hours"]) != (
             current["epg_days"],
             current["epg_past_hours"],
@@ -1274,6 +1293,16 @@ class Handler(BaseHTTPRequestHandler):
         elif fetch_languages:
             engine.request_metadata()
         self.send_json({"settings": new})
+
+    # ---------------- feed token
+
+    def api_feed_token(self):
+        """Replace the feed token named by the id and created_at that GET /settings gave."""
+        data = self.read_json()
+        app = self.app
+        if not feed_tokens.replace(app.db, app.cfg, data.get("id"), data.get("created_at")):
+            raise HTTPError(409, "The feed links were already replaced. Reload the page.")
+        self.send_json({"feeds": app.feed_urls(self.base_url())})
 
     # ---------------- backup
 

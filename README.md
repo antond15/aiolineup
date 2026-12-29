@@ -106,10 +106,11 @@ ADMIN_PASSWORD="$ADMIN_PASSWORD" HOST=127.0.0.1 DATA_DIR=./data python3 -m aioli
   Without it, the URLs shown in the UI come from the request headers, and the optional guide
   link inside the playlist is left out.
 * **Keep the `/data` volume.** It holds the SQLite database (sources, selections, mappings,
-  settings), the generated feed token, cached guides and the built feeds. A refresh can't
+  settings, the feed token), cached guides and the built feeds. A refresh can't
   rebuild the database or the token, so back them up if your selections matter to you.
-* **Keep the feed token stable.** If you don't set `FEED_TOKEN`, one is generated on first
-  start and stored in `/data/feed_token`. Losing it changes your feed URLs.
+* **The feed token lives in the database.** It is generated on the first start, or taken from
+  `FEED_TOKEN` when that is set. Later starts ignore the variable. Losing the volume changes your
+  feed URLs unless you [bring the token along](docs/deployment.md#backups).
 * **Updating:** pull, rebuild and restart. Schema migrations run on startup. Downgrades are
   not supported.
 
@@ -122,7 +123,7 @@ The container runs as a non-root user (uid 10001), listens on port 8080 and answ
 |---|---|---|
 | `ADMIN_PASSWORD` | required | Web UI password, at least 8 characters. Changing it signs out all sessions and forgets known browsers. |
 | `ADMIN_USER` | `admin` | Web UI user name. |
-| `FEED_TOKEN` | generated | Secret part of the feed URLs: at least 16 characters of `[A-Za-z0-9_-]`, e.g. from `openssl rand -hex 32`. |
+| `FEED_TOKEN` | generated | Only read by a new install, to start with an existing feed token (the secret part of the feed URLs): at least 16 characters of `[A-Za-z0-9_-]`, e.g. from `openssl rand -hex 32`. |
 | `PUBLIC_URL` | from request headers | Public base URL, used for the feed URLs shown in the UI and the playlist's guide link. An unusable value is ignored with a warning. |
 | `REFRESH_SECONDS` | `21600` | Automatic refresh interval (6 h). `0` turns it off. |
 | `REQUEST_TIMEOUT` | `60` | Socket timeout in seconds for upstream requests. A whole download is capped at 15 min. |

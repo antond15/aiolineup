@@ -1166,10 +1166,6 @@ class Engine:
         selected = [catalog[k] for k in export_ids]
         selected.sort(key=lambda ch: numbers[ch.key])
         prefs = self.stream_prefs([ch.key for ch in selected])
-        settings = self.db.settings()
-        header = "#EXTM3U"
-        if settings["playlist_epg_header"] and self.cfg.public_url:
-            header += f' x-tvg-url="{self.cfg.public_url}/feed/{self.cfg.feed_token}/epg.xml"'
         streams = 0
         written: set[str] = set()
         tmp = self.playlist_path.with_name("playlist.m3u.tmp")
@@ -1182,7 +1178,7 @@ class Engine:
                     "SELECT id, url, username, password, account FROM sources WHERE kind = 'xtream'"
                 )
             }
-            out.write(header + "\n")
+            out.write("#EXTM3U\n")  # web.serve_feed sends its own first line instead
             for ch in selected:
                 for _, row, on in self.channel_streams(ch.key, prefs.get(ch.key, {})):
                     if not on:

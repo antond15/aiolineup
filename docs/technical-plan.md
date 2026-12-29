@@ -34,7 +34,7 @@ Single admin with a signed session cookie (HttpOnly, SameSite=Strict, 30 days), 
 (10 failures / 15 min, in memory) per browser that has signed in before, known by a signed marker cookie
 (90 days, `Path=/api/login`, its own key), and one shared limit for all others. Client addresses are not
 used, because they depend on the proxies in front. CSRF blocked by `X-Requested-With` + same-origin, data only as a JSON body. Feeds need
-only the path token (constant-time compare). The application logs fixed route labels and failure
+only the path token (constant-time compare against every row of `feed_tokens`). The application logs fixed route labels and failure
 categories. Configure proxy logging separately as described in [Deployment](deployment.md#logs).
 SSRF: http/https only, public
 address check on every hop unless `ALLOW_PRIVATE_SOURCES` (embedded IPv4 checked for NAT64 and similar forms), connection
@@ -45,8 +45,8 @@ CSP, upstream text via `textContent` only. Secrets from env or `/data` only.
 ## Data model
 
 SQLite tables: `sources`, `streams`, `selections`, `stream_prefs`, `channel_edits`,
-`epg_mappings`, `epg_channels`, `epg_schedule`, `category_overrides`, `meta_languages`, `kv`.
-Schema version in `PRAGMA user_version` (currently 8),
+`epg_mappings`, `epg_channels`, `epg_schedule`, `category_overrides`, `meta_languages`,
+`feed_tokens`, `kv`. Schema version in `PRAGMA user_version` (currently 9),
 migrated in `db.py` on start; every start queues a rebuild of both feeds from cached data on
 the worker (a missing file is built before the server starts), since a release usually changes the
 output rules. `epg_schedule` holds every guide channel's programmes from scan
@@ -56,6 +56,16 @@ streams them to a temp file and they replace the source's rows in the same trans
 re-scanned from its cached copy once its schedule is 12 hours old. Channel identity: `tvg-id`, else the cleaned name, both compared ignoring case and accents. A
 stream is a duplicate only when URL and directives match (`#EXTGRP` is a category, not a
 directive, and is ignored).
+
+Feed tokens (schema 9, `feed_tokens.py`). The database owns them, readable because the UI shows
+the URLs; one row per consumer, for now one. `FEED_TOKEN`, then the older `/data/feed_token`, is
+read only when the table is empty; else a token is generated. `POST /api/feed-token` takes the `id`
+and `created_at` that `GET /api/settings` gave, replaces that token and returns the new URLs; a pair
+that is no longer current gets 409. The write is synced to disk, since a power cut could otherwise
+revive the old token, and the old file is deleted. Requests read the table each time, so the old
+token is refused at once. No feed file holds a token: `serve_feed` replaces the playlist's first line
+with one that carries the requester's own token in `x-tvg-url`. Separate accounts would each have
+their own database, and so their own rows.
 
 Xtream sources (schema 8). `sources.url` is the
 provider's base address without the login; `username` and `password` are columns of their own, and

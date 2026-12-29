@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,7 +41,7 @@ class Config:
     port: int
     admin_user: str
     admin_password: str
-    feed_token: str
+    feed_token: str  # the first token of a new database; see feed_tokens.ensure
     public_url: str
     refresh_seconds: int
     request_timeout: int
@@ -91,12 +90,6 @@ def load() -> Config:
     if len(password) < 8:
         raise SystemExit("ADMIN_PASSWORD must be set (at least 8 characters).")
 
-    token = os.environ.get("FEED_TOKEN", "").strip()
-    if not token:
-        token = _persistent_secret(data_dir / "feed_token")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{16,}", token):
-        raise SystemExit("FEED_TOKEN must be at least 16 characters of [A-Za-z0-9_-].")
-
     secure = os.environ.get("SECURE_COOKIES", "").strip().lower()
 
     return Config(
@@ -105,7 +98,7 @@ def load() -> Config:
         port=_int("PORT", 8080, 0),
         admin_user=os.environ.get("ADMIN_USER", "admin") or "admin",
         admin_password=password,
-        feed_token=token,
+        feed_token=os.environ.get("FEED_TOKEN", "").strip(),
         public_url=_public_url(),
         refresh_seconds=_int("REFRESH_SECONDS", 21600, 0),
         request_timeout=_int("REQUEST_TIMEOUT", 60, 1),

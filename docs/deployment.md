@@ -14,7 +14,8 @@ README's Quick start).
    `docker-compose.yml`.
 2. Set the domain on the `aiolineup` service to `https://aiolineup.example.com`.
 3. Deploy. Coolify generates `SERVICE_PASSWORD_ADMIN` (admin password) and
-   `SERVICE_HEX_64_FEEDTOKEN` (feed URL secret); both persist across redeploys. The proxy routes
+   `SERVICE_HEX_64_FEEDTOKEN` (the feed URL secret a new install starts with); both persist across
+   redeploys. The proxy routes
    to port 8080 through `SERVICE_URL_AIOLINEUP_8080`, and its plain sibling
    `SERVICE_URL_AIOLINEUP` (without the port) is passed to the app as `PUBLIC_URL` so the UI shows
    the public feed URLs.
@@ -36,7 +37,10 @@ have been added) and the app does not start. Schema 6 (channel
 numbers) makes the number required: an older image on a v6 file cannot select channels, so a
 rollback past it needs a copy of `/data` taken before the upgrade. Schema 8 rebuilds the `sources`
 table, which four tables reference, so the upgrade runs with foreign keys off (switched off before
-its transaction opens) and checks the references before it commits.
+its transaction opens) and checks the references before it commits. Schema 9 moves the feed token
+into the database: the first start copies it from `FEED_TOKEN`, else from `/data/feed_token`, so the
+feed URLs stay the same. After that neither is read. An older image on a v9 file still uses them,
+so a rollback brings a replaced token back.
 
 ## Healthchecks
 
@@ -96,10 +100,10 @@ bypass the configured handler as uncovered until verified.
 ## Backups
 
 All state is in the data volume (`/data`): the SQLite database (sources, selections, EPG
-mappings, settings), `feed_token` if generated, `session_secret`, cached raw guides and the
-generated feeds. A refresh cannot rebuild the database or these secrets: a lost `feed_token`
-changes the feed URLs, and a lost `session_secret` only signs you out and
-forgets the browsers that have signed in before.
+mappings, settings, the feed token), `session_secret`, cached raw guides and the
+generated feeds. The app limits the database files to its own user (mode 0600). A refresh cannot
+rebuild the database or the secret: a lost database changes the feed URLs, and a lost
+`session_secret` only signs you out and forgets the browsers that have signed in before.
 
 Settings → Backup keeps the admin's own work as one JSON file (manual backups only):
 
@@ -122,10 +126,13 @@ Settings → Backup keeps the admin's own work as one JSON file (manual backups 
   string is in the file, and so are the username and password of an Xtream source. Keep the file private, like the feed URLs.
 - **Versions.** The file has format version 2. A version 1 file still imports; an older AIOLineup
   refuses a version 2 file.
-- **Keep the feed URLs.** The feed token is not in the file. Set `FEED_TOKEN` (with the Compose
-  file, `SERVICE_HEX_64_FEEDTOKEN`) to the old value before the first start of a new deployment, or the
-  feed URLs change and must be entered again in AIOStreams. The channel ids AIOStreams sees
-  follow the order channels were added, which the file keeps (`added_at`), so they survive.
+- **Keep the feed URLs.** The feed token is not in the file. It is the long part after `/feed/` in
+  the feed URLs. Set `FEED_TOKEN` (with the Compose file, `SERVICE_HEX_64_FEEDTOKEN`) to it before
+  the first start of a new deployment, or the feed URLs change and must be entered again in
+  AIOStreams, which then sees new channels. The variable counts only while the database has no token.
+  After replacing the feed links it still holds the replaced token, so put the new one there before
+  you rebuild a lost server, or the old links work again. The tvg-ids in the feeds follow the order
+  channels were added, which the file keeps (`added_at`), so they survive.
 - **Memory:** `scripts/measure_memory.py <backup.json>` runs the import and an export into a
   throwaway database. In one measurement (2026-12-26), an 11.9 MiB file of 213 000 one-word
   category rows peaked at 114 MiB RSS (interpreter baseline 26 MiB) and took 2.0 s to read, check
@@ -133,7 +140,7 @@ Settings → Backup keeps the admin's own work as one JSON file (manual backups 
   held as tuples and each section of the parsed file is freed once it is checked.
 
 The data volume itself is not backed up by the service. If it is lost: deploy a fresh instance
-with the same environment variables, sign in, and import the last exported file; the refresh that
+with the same environment variables (check `FEED_TOKEN`, above), sign in, and import the last exported file; the refresh that
 follows fetches the sources again.
 
 ## Trying the stack locally

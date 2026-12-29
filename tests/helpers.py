@@ -3,7 +3,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from aiolineup import config
+from aiolineup import config, feed_tokens
 from aiolineup.db import Database
 from aiolineup.engine import Engine
 
@@ -71,6 +71,7 @@ class TempEnv:
         os.environ.update(self.env)
         self.cfg = config.load()
         self.db = Database(self.cfg.db_path)
+        feed_tokens.ensure(self.db, self.cfg)
         self.engine = Engine(self.cfg, self.db)
 
     def reopen(self):

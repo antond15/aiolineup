@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sqlite3
 import threading
 from collections import Counter
@@ -12,8 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from . import m3u
+from .log_safety import failure_reason
 
-SCHEMA_VERSION = 8
+log = logging.getLogger("aiolineup")
+
+SCHEMA_VERSION = 9
 
 # Shared by SCHEMA and the v6 step, which rebuilds the table under a temporary name.
 _SELECTIONS = """CREATE TABLE IF NOT EXISTS {table} (
@@ -152,6 +157,13 @@ CREATE TABLE IF NOT EXISTS meta_languages (
     languages TEXT NOT NULL
 );
 
+-- The secrets in the feed URLs, one row per consumer (feed_tokens.py; for now one row).
+CREATE TABLE IF NOT EXISTS feed_tokens (
+    id INTEGER PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    created_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -175,6 +187,7 @@ class Database:
         self._write_lock = threading.RLock()
         conn = self.conn()
         conn.execute("PRAGMA journal_mode=WAL")  # stored in the file
+        self._make_private()
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         conn.executescript(SCHEMA)  # idempotent; executescript manages its own transaction
         if version == 0:  # fresh database: starts with no sources
@@ -198,6 +211,17 @@ class Database:
             except BaseException:
                 self.close()
                 raise
+
+    def _make_private(self) -> None:
+        """The database holds feed tokens and provider passwords: only the app's user reads it.
+        SQLite gives new -wal and -shm files the mode of the database; older ones are set here."""
+        for path in (self.path, *(Path(f"{self.path}{end}") for end in ("-wal", "-shm"))):
+            try:
+                os.chmod(path, 0o600)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:  # a volume without file modes must not stop the app
+                log.warning("could not make the database private: %s", failure_reason(exc))
 
     @staticmethod
     def _migrate(c, version: int) -> None:
@@ -229,6 +253,9 @@ class Database:
         if version < 8:
             # sources gains the xtream kind and its columns; a CHECK can only change by rebuild.
             _rebuild_sources(c)
+        if version < 9:
+            # feed_tokens is created by SCHEMA; feed_tokens.ensure fills it from the old place.
+            pass
 
     def conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
